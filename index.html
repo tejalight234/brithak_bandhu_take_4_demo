@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Bhritak Bandhu — Transparent Construction Workforce &amp; Wage Platform</title>
+    <meta
+      name="description"
+      content="Unified digital platform connecting Builders, Contractors, and Workers with transparent attendance, Razorpay wage payments, identity verification, and Agnes hybrid AI moderation."
+    />
+    <meta property="og:title" content="Bhritak Bandhu — Transparent Construction Workforce &amp; Wage Platform" />
+    <meta
+      property="og:description"
+      content="Unified digital platform connecting Builders, Contractors, and Workers with transparent attendance, Razorpay wage payments, identity verification, and Agnes hybrid AI moderation."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <script>
+      (function () {
+        try {
+          var saved = window.localStorage.getItem('bb_theme_v1');
+          var theme = saved === 'dark' ? 'dark' : 'light';
+          var root = document.documentElement;
+          root.classList.toggle('dark', theme === 'dark');
+          root.dataset.theme = theme;
+          root.style.colorScheme = theme;
+        } catch (e) {
+          var rootFallback = document.documentElement;
+          rootFallback.classList.remove('dark');
+          rootFallback.dataset.theme = 'light';
+          rootFallback.style.colorScheme = 'light';
+        }
+      })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <script src="https://checkout.razorpay.com/v1/checkout.js" async></script>
+  </head>
+  <body class="bg-[#FAFAF9] text-[#171717] dark:bg-[#07070B] dark:text-zinc-100 antialiased selection:bg-[#EA580C]/15 selection:text-[#9A3412] dark:selection:bg-red-600/35 dark:selection:text-white transition-colors duration-150">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
