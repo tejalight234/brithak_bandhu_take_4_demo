@@ -3,6 +3,7 @@ import { envConfig, getPublicConfigStatus } from '../config/env.ts';
 import { isAdminUser, requireFirebaseAuth, verifyFirebaseIdToken } from '../middleware/auth.ts';
 import {
   adminUpdateCashDisputeStatus,
+  attachAgnesReviewToWelfareFlag,
   cancelPendingCashPaymentRequest,
   confirmCashPaymentByPayer,
   createPendingCashPaymentRequest,
@@ -15,7 +16,10 @@ import {
   listCashAuditLogsForAdmin,
   listCashPaymentsForPayer,
   listCashPaymentsForWorker,
+  markCashWelfareNotificationDisplayed,
+  raiseCashWelfarePaymentFlag,
   reverseCashPaymentConfirmation,
+  simulateCashWelfareCheckTwoHours,
   verifyTransactionWorkerCode,
   workerConfirmCashPayment,
   workerDisputeCashPayment,
@@ -65,6 +69,7 @@ import {
   askAgnesAssistant,
   checkAgnesUserRateLimit,
   getAgnesProviderStatus,
+  reviewCashWelfarePaymentFlag,
   runAgnesMediation,
   runAgnesModeration,
   runAgnesVision,
@@ -1451,6 +1456,212 @@ apiRouter.post('/cash-payments/:id/cancel', async (req, res) => {
     return;
   }
   res.json(result);
+});
+
+// Payer-side Two-Hour Welfare Check (DEMO MODE ONLY): Advance demo welfare timer without altering original payment timestamp/reference/status
+apiRouter.post('/cash-payments/:id/welfare-check/simulate-2h', async (req, res) => {
+  const isDemo = resolveCashDemoMode(req);
+  if (!isDemo) {
+    res.status(403).json({
+      ok: false,
+      code: 'DEMO_MODE_REQUIRED',
+      error: 'Demo two-hour timer simulation is available only in demo mode.',
+    });
+    return;
+  }
+
+  const { payerRole, payerName } = (req.body || {}) as Record<string, unknown>;
+  const payerAuth = await resolveAuthorizedPayer(req, payerRole, payerName, isDemo);
+  if (!payerAuth.ok) {
+    res.status(payerAuth.statusCode).json({
+      ok: false,
+      code: payerAuth.code,
+      error: payerAuth.error,
+    });
+    return;
+  }
+
+  const result = simulateCashWelfareCheckTwoHours({
+    transactionId: req.params.id,
+    payerId: req.user!.uid,
+    payerRole: payerAuth.payerRole,
+    isDemo,
+  });
+
+  if (!result.ok) {
+    res.status(result.statusCode).json({
+      ok: false,
+      code: result.codeError,
+      error: result.error,
+    });
+    return;
+  }
+
+  res.json(result);
+});
+
+// Payer-side Two-Hour Welfare Check: Record simulated SMS display timestamp (idempotent)
+apiRouter.post('/cash-payments/:id/welfare-check/mark-displayed', async (req, res) => {
+  const isDemo = resolveCashDemoMode(req);
+  const result = markCashWelfareNotificationDisplayed({
+    transactionId: req.params.id,
+    payerId: req.user!.uid,
+    isDemo,
+  });
+
+  if (!result.ok) {
+    res.status(result.statusCode).json({
+      ok: false,
+      code: result.codeError,
+      error: result.error,
+    });
+    return;
+  }
+
+  res.json(result);
+});
+
+// Payer-side Two-Hour Welfare Check: Idempotent RAISE A FLAG + Official Agnes AI Review (graceful fallback if Agnes unavailable)
+apiRouter.post('/cash-payments/:id/welfare-check/raise-flag', async (req, res) => {
+  const isDemo = resolveCashDemoMode(req);
+  const { payerRole, payerName, agreedDailyWageInr, attendanceRecords } = (req.body || {}) as Record<
+    string,
+    unknown
+  >;
+
+  const payerAuth = await resolveAuthorizedPayer(req, payerRole, payerName, isDemo);
+  if (!payerAuth.ok) {
+    res.status(payerAuth.statusCode).json({
+      ok: false,
+      code: payerAuth.code,
+      error: payerAuth.error,
+    });
+    return;
+  }
+
+  const flagResult = raiseCashWelfarePaymentFlag({
+    transactionId: req.params.id,
+    payerId: req.user!.uid,
+    payerRole: payerAuth.payerRole,
+    isDemo,
+  });
+
+  if (!flagResult.ok) {
+    res.status(flagResult.statusCode).json({
+      ok: false,
+      code: flagResult.codeError,
+      error: flagResult.error,
+    });
+    return;
+  }
+
+  // If this is an idempotent replay and Agnes review already ran, return existing state cleanly
+  if (
+    flagResult.idempotentReplay &&
+    flagResult.transaction.welfareCheck.agnesReviewStatus === 'COMPLETED'
+  ) {
+    res.json({
+      ok: true,
+      idempotentReplay: true,
+      message: flagResult.message,
+      flag: flagResult.flag,
+      agnesReview: {
+        status: 'COMPLETED' as const,
+        summary: flagResult.transaction.welfareCheck.agnesSummary,
+        recommendedAction: flagResult.transaction.welfareCheck.agnesRecommendation,
+        requiresHumanReview: true as const,
+      },
+      transaction: flagResult.transaction,
+    });
+    return;
+  }
+
+  // Trigger EXISTING official Agnes AI review; if Agnes is unavailable, flag remains permanently saved with review pending
+  let finalTransaction = flagResult.transaction;
+  let agnesReview: {
+    status: 'PENDING' | 'COMPLETED' | 'UNAVAILABLE';
+    riskLevel?: 'Low' | 'Medium' | 'High' | 'Critical';
+    summary?: string | null;
+    inconsistencies?: string[];
+    recommendedAction?: string | null;
+    requiresHumanReview: true;
+  } = {
+    status: 'PENDING',
+    summary: null,
+    recommendedAction:
+      'Agnes AI review is pending. An authorised human reviewer must inspect the payment reference, attendance records, and wage handover details.',
+    requiresHumanReview: true,
+  };
+
+  try {
+    const review = await reviewCashWelfarePaymentFlag({
+      paymentId: flagResult.flag.paymentId,
+      paymentReference: flagResult.flag.paymentReference,
+      payerRole: flagResult.flag.payerRole,
+      payerName: flagResult.flag.payerName,
+      workerId: flagResult.flag.workerId,
+      workerName: flagResult.flag.workerName,
+      siteId: flagResult.flag.siteId,
+      siteName: flagResult.flag.siteName,
+      reportedAmountInr: flagResult.flag.amountInr,
+      agreedDailyWageInr:
+        typeof agreedDailyWageInr === 'number' && Number.isFinite(agreedDailyWageInr)
+          ? agreedDailyWageInr
+          : null,
+      originalPaymentTimestamp: flagResult.flag.originalPaymentTimestamp,
+      flagCreatedAt: flagResult.flag.flagCreatedAt,
+      currentPaymentStatus: flagResult.transaction.status,
+      demoSimulated: flagResult.flag.demoSimulated,
+      attendanceRecords: Array.isArray(attendanceRecords) ? attendanceRecords.slice(0, 15) : [],
+    });
+
+    const updatedTx = attachAgnesReviewToWelfareFlag({
+      transactionId: flagResult.flag.paymentId,
+      reviewStatus: 'COMPLETED',
+      summary: review.summary,
+      recommendation: review.recommendedAction,
+    });
+    if (updatedTx) {
+      finalTransaction = updatedTx;
+    }
+
+    agnesReview = {
+      status: 'COMPLETED',
+      riskLevel: review.riskLevel,
+      summary: review.summary,
+      inconsistencies: review.inconsistencies,
+      recommendedAction: review.recommendedAction,
+      requiresHumanReview: true,
+    };
+  } catch {
+    // Graceful degradation: flag is already saved; Agnes AI review remains pending for human follow-up
+    const updatedTx = attachAgnesReviewToWelfareFlag({
+      transactionId: flagResult.flag.paymentId,
+      reviewStatus: 'UNAVAILABLE',
+      summary: null,
+      recommendation:
+        'Agnes AI was temporarily unavailable during flag submission. Concern is safely recorded and queued for authorised human review.',
+    });
+    if (updatedTx) {
+      finalTransaction = updatedTx;
+    }
+    agnesReview = {
+      status: 'UNAVAILABLE',
+      summary: null,
+      recommendedAction:
+        'Agnes AI was temporarily unavailable during flag submission. Concern is safely recorded and queued for authorised human review.',
+      requiresHumanReview: true,
+    };
+  }
+
+  res.status(flagResult.idempotentReplay ? 200 : 201).json({
+    ok: true,
+    idempotentReplay: flagResult.idempotentReplay,
+    message: flagResult.message,
+    flag: flagResult.flag,
+    agnesReview,
+    transaction: finalTransaction,
+  });
 });
 
 // Worker-side (Legacy/Standalone): Generate a single-use 6-digit cash payment OTP bound exclusively to this worker

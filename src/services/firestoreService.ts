@@ -607,42 +607,38 @@ export async function createAttendanceRecord(params: {
 
   const attRef = doc(db, 'attendance', id);
   try {
-    await runTransaction(db, async (tx) => {
-      const existingSnap = await tx.get(attRef);
-      if (existingSnap.exists()) {
-        throw new Error(
-          `Attendance for ${params.assignment.workerName} on ${dateKey} is already recorded. Duplicate shift creation blocked.`,
-        );
-      }
-
-      const ts = serverTimestamp();
-      tx.set(attRef, {
-        projectId: params.assignment.projectId,
-        projectName: clamp(params.assignment.projectName, 140),
-        assignmentId: params.assignment.id,
-        builderId: params.assignment.builderId,
-        contractorId: params.assignment.contractorId,
-        workerId: params.assignment.workerId,
-        workerName: clamp(params.assignment.workerName, 100),
-        dateKey,
-        shiftType: params.shiftType,
-        wageEarnedInr,
-        status: 'Marked',
-        workerAcknowledged: params.recordedByUid === params.assignment.workerId,
-        otpVerified: false,
-        otpAttestationHash: '',
-        gpsCoords: clamp(params.gpsCoords || '', 80),
-        evidenceSource: params.evidenceSource,
-        locked: false,
-        recordedByUid: params.recordedByUid,
-        createdAt: ts,
-        updatedAt: ts,
-      });
+    const ts = serverTimestamp();
+    await setDoc(attRef, {
+      projectId: params.assignment.projectId,
+      projectName: clamp(params.assignment.projectName, 140),
+      assignmentId: params.assignment.id,
+      builderId: params.assignment.builderId,
+      contractorId: params.assignment.contractorId,
+      workerId: params.assignment.workerId,
+      workerName: clamp(params.assignment.workerName, 100),
+      dateKey,
+      shiftType: params.shiftType,
+      wageEarnedInr,
+      status: 'Marked',
+      workerAcknowledged: params.recordedByUid === params.assignment.workerId,
+      otpVerified: false,
+      otpAttestationHash: '',
+      gpsCoords: clamp(params.gpsCoords || '', 80),
+      evidenceSource: params.evidenceSource,
+      locked: false,
+      recordedByUid: params.recordedByUid,
+      createdAt: ts,
+      updatedAt: ts,
     });
     return id;
   } catch (err) {
-    if (err instanceof Error && err.message.includes('Duplicate shift creation blocked')) {
-      throw err;
+    // Firestore update rules reject overwriting an existing attendance record; check existence
+    // after a failed write (when resource != null) to return a clear duplicate-shift error.
+    const existingSnap = await getDoc(attRef).catch(() => null);
+    if (existingSnap?.exists()) {
+      throw new Error(
+        `Attendance for ${params.assignment.workerName} on ${dateKey} is already recorded. Duplicate shift creation blocked.`,
+      );
     }
     handleFirestoreError(err, OperationType.CREATE, `attendance/${id}`);
   }

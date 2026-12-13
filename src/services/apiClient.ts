@@ -806,6 +806,103 @@ export async function cancelPendingCashPaymentRequestApi(
   }>(res);
 }
 
+export async function simulateCashWelfareTwoHoursApi(
+  transactionId: string,
+  payload: { payerRole: CashPaymentPayerRole; payerName?: string },
+): Promise<{
+  ok: true;
+  message: string;
+  transaction: CashPaymentTransactionDto;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `/api/cash-payments/${encodeURIComponent(transactionId)}/welfare-check/simulate-2h`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    },
+  );
+  return parseJsonResponse<{
+    ok: true;
+    message: string;
+    transaction: CashPaymentTransactionDto;
+  }>(res);
+}
+
+export async function markCashWelfareDisplayedApi(
+  transactionId: string,
+): Promise<{
+  ok: true;
+  transaction: CashPaymentTransactionDto;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `/api/cash-payments/${encodeURIComponent(transactionId)}/welfare-check/mark-displayed`,
+    {
+      method: 'POST',
+      headers,
+    },
+  );
+  return parseJsonResponse<{
+    ok: true;
+    transaction: CashPaymentTransactionDto;
+  }>(res);
+}
+
+export async function raiseCashWelfareFlagApi(
+  transactionId: string,
+  payload: {
+    payerRole: CashPaymentPayerRole;
+    payerName?: string;
+    agreedDailyWageInr?: number | null;
+    attendanceRecords?: unknown[];
+  },
+): Promise<{
+  ok: true;
+  idempotentReplay: boolean;
+  message: string;
+  flag: {
+    flagId: string;
+    paymentId: string;
+    paymentReference: string;
+    workerId: string;
+    workerName: string;
+    payerId: string;
+    payerName: string;
+    payerRole: CashPaymentPayerRole;
+    siteId: string;
+    siteName: string;
+    amountInr: number;
+    originalPaymentTimestamp: string;
+    flagCreatedAt: string;
+    flagSource: 'TWO_HOUR_WELFARE_CHECK';
+    flagStatus: 'PAYMENT_CONCERN_RAISED';
+    requiresHumanReview: true;
+    demoSimulated: boolean;
+  };
+  agnesReview: {
+    status: 'PENDING' | 'COMPLETED' | 'UNAVAILABLE';
+    riskLevel?: 'Low' | 'Medium' | 'High' | 'Critical';
+    summary?: string | null;
+    inconsistencies?: string[];
+    recommendedAction?: string | null;
+    requiresHumanReview: true;
+  };
+  transaction: CashPaymentTransactionDto;
+}> {
+  const headers = await getAuthHeaders();
+  const res = await fetch(
+    `/api/cash-payments/${encodeURIComponent(transactionId)}/welfare-check/raise-flag`,
+    {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    },
+  );
+  return parseJsonResponse(res);
+}
+
 export async function listPayerCashPaymentsApi(
   payerRole?: CashPaymentPayerRole,
 ): Promise<{

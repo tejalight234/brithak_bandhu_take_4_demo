@@ -35,6 +35,7 @@ import {
   builderReviewWorkRecord,
   createManagedContractor,
   createProject,
+  getTodayDateKey,
   listAgnesAuditLogs,
   listAgnesCasesForRole,
   listAssignmentsForRole,
@@ -47,6 +48,7 @@ import {
   listPaymentEventsForRole,
   listPaymentsForRole,
   listProjectsForRole,
+  listWorkersForRole,
   listWorkRecordsForRole,
   markNotificationRead,
   sendMessageRecord,
@@ -66,6 +68,13 @@ import {
   buildInitialSimulatedFaceEvents,
   type SimulatedFaceVerificationEvent,
 } from '../utils/attendanceIntelligence';
+import {
+  computeAttendanceBreakdown,
+  computeSitePerformance,
+  computeWageDistribution,
+  computeWageTrendSeries,
+  computeWorkforceByTrade,
+} from '../utils/dashboardAnalytics';
 import { computeFeedbackAnalytics } from '../utils/feedbackAnalytics';
 import { computeWageReconciliation } from '../utils/wageLedger';
 import {
@@ -87,12 +96,15 @@ import {
   AttendanceTrendChart,
   SiteActivityTimeline,
   WageExpenditureSummary,
-  WorkforceDistributionChart,
-  type WorkforceSlice,
 } from '../components/CommandCharts';
 import {
+  DonutChartCard,
+  SitePerformanceChartCard,
+  WageBarChartCard,
+  WageTrendLineChartCard,
+} from '../components/DashboardCharts';
+import {
   BB_EASE,
-  DotMatrixSurface,
   GlassAmbientBackdrop,
   MagneticButton,
   ScrollProgressBar,
@@ -110,6 +122,7 @@ import type {
   PaymentRecord,
   ProjectRecord,
   SiteAssignment,
+  WorkerProfile,
   WorkRecord,
 } from '../types';
 
@@ -156,6 +169,7 @@ export function BuilderDashboard() {
   // Real Firestore collections
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [contractors, setContractors] = useState<ContractorProfile[]>([]);
+  const [workers, setWorkers] = useState<WorkerProfile[]>([]);
   const [assignments, setAssignments] = useState<SiteAssignment[]>([]);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [workRecords, setWorkRecords] = useState<WorkRecord[]>([]);
@@ -168,6 +182,8 @@ export function BuilderDashboard() {
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [feedbackEntries, setFeedbackEntries] = useState<FeedbackEntryRecord[]>([]);
   const [batchLocking, setBatchLocking] = useState(false);
+  const [attendanceDonutMode, setAttendanceDonutMode] = useState<'today' | 'all'>('today');
+  const [wageTrendPeriod, setWageTrendPeriod] = useState<'7d' | '14d' | '30d' | 'all'>('14d');
   const [simulatedFaceEvents, setSimulatedFaceEvents] = useState<SimulatedFaceVerificationEvent[]>(
     () => buildInitialSimulatedFaceEvents(),
   );
@@ -198,10 +214,11 @@ export function BuilderDashboard() {
     }
     setLoading(true);
     try {
-      const [proj, ctrs, asgn, att, wrk, pay, pevt, disp, cases, logs, msgs, fbks, notifs] =
+      const [proj, ctrs, wrks, asgn, att, wrk, pay, pevt, disp, cases, logs, msgs, fbks, notifs] =
         await Promise.all([
           listProjectsForRole(uid, 'builder'),
           listContractorsForBuilder(uid),
+          listWorkersForRole(uid, 'builder').catch(() => []),
           listAssignmentsForRole(uid, 'builder'),
           listAttendanceForRole(uid, 'builder'),
           listWorkRecordsForRole(uid, 'builder'),
@@ -216,6 +233,7 @@ export function BuilderDashboard() {
         ]);
       setProjects(proj);
       setContractors(ctrs);
+      setWorkers(wrks);
       setAssignments(asgn);
       setAttendance(att);
       setWorkRecords(wrk);
@@ -410,24 +428,45 @@ export function BuilderDashboard() {
     [feedback, kpis, scopedPayments, scopedAttendance, feedbackAnalytics],
   );
 
-  // Site-wise workforce distribution slices
-  const workforceBySite = useMemo<WorkforceSlice[]>(() => {
-    return projects.map((proj) => {
-      const projAsgn = assignments.filter((a) => a.projectId === proj.id);
-      const uniqueWorkers = new Set([
-        ...projAsgn.map((a) => a.workerId),
-        ...proj.workerIds,
-      ]);
-      const dailyRunRate = projAsgn.reduce((sum, a) => sum + (a.dailyWageInr || 0), 0);
-      return {
-        id: proj.id,
-        label: proj.name,
-        sublabel: `${proj.siteCode} · ${proj.siteLocation}`,
-        count: uniqueWorkers.size,
-        dailyRunRateInr: dailyRunRate,
-      };
-    });
-  }, [projects, assignments]);
+  // Real Firestore chart aggregations
+  const todayKey = getTodayDateKey();
+
+  const scopedWorkers = useMemo(() => {
+    if (!effectiveProjectFilter) return workers;
+    const allowedIds = new Set([
+      ...scopedAssignments.map((a) => a.workerId),
+      ...scopedProjects.flatMap((p) => p.workerIds),
+    ]);
+    return workers.filter((w) => allowedIds.has(w.userId) || allowedIds.has(w.id));
+  }, [workers, effectiveProjectFilter, scopedAssignments, scopedProjects]);
+
+  const workforceTradeData = useMemo(
+    () => computeWorkforceByTrade(scopedAssignments, scopedWorkers),
+    [scopedAssignments, scopedWorkers],
+  );
+
+  const attendanceBreakdown = useMemo(
+    () =>
+      computeAttendanceBreakdown(scopedAssignments, scopedAttendance, todayKey, attendanceDonutMode),
+    [scopedAssignments, scopedAttendance, todayKey, attendanceDonutMode],
+  );
+
+  const wageDistribution = useMemo(
+    () =>
+      computeWageDistribution(scopedProjects, scopedAttendance, scopedPayments, scopedAssignments),
+    [scopedProjects, scopedAttendance, scopedPayments, scopedAssignments],
+  );
+
+  const sitePerformanceData = useMemo(
+    () =>
+      computeSitePerformance(scopedProjects, scopedAssignments, scopedAttendance, scopedPayments),
+    [scopedProjects, scopedAssignments, scopedAttendance, scopedPayments],
+  );
+
+  const wageTrendSeries = useMemo(
+    () => computeWageTrendSeries(scopedPayments, scopedAttendance, wageTrendPeriod),
+    [scopedPayments, scopedAttendance, wageTrendPeriod],
+  );
 
   // Pending approvals queue for Overview
   const pendingWorkQueue = useMemo(
@@ -725,13 +764,13 @@ export function BuilderDashboard() {
 
   return (
     <div
-      className="min-h-screen bg-[#FAFAF9] dark:bg-[#07070B] text-[#171717] dark:text-[#F5F5F5] flex relative overflow-x-clip transition-colors duration-200"
+      className="bb-dashboard-root min-h-screen bg-[#FAFAF9] dark:bg-[#07070B] text-[#171717] dark:text-[#F5F5F5] flex relative overflow-x-clip transition-colors duration-200"
     >
       <ScrollProgressBar tone={theme} />
       <GlassAmbientBackdrop theme={theme} />
 
       {/* Builder Sidebar */}
-      <aside className="hidden lg:flex w-60 shrink-0 bg-white dark:bg-[#0D0E14] border-r border-[#E7E5E4] dark:border-white/[0.08] flex-col justify-between relative z-20 transition-colors">
+      <aside className="hidden lg:flex w-60 shrink-0 bg-white/85 dark:bg-[#0D0E14]/90 backdrop-blur-xl border-r border-[#E7E5E4] dark:border-white/[0.08] flex-col justify-between relative z-20 transition-colors">
         <div className="p-4 space-y-5">
           <div className="px-2 pt-1 space-y-1">
             <div className="flex items-center gap-2">
@@ -1047,11 +1086,11 @@ export function BuilderDashboard() {
           </AnimatePresence>
 
           {/* 6-Metric Enterprise KPI Strip */}
-          <div className="rounded-xl bg-white dark:bg-[#0D0E14] border border-[#E7E5E4] dark:border-white/[0.08]">
+          <div className="rounded-xl bb-dash-card">
             <section className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 divide-y md:divide-y-0 md:divide-x divide-[#E7E5E4] dark:divide-white/[0.08]">
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Active Projects</div>
-                <div className="font-mono text-2xl font-semibold text-[#171717] dark:text-white tabular-nums">
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Active Projects</div>
+                <div className="bb-dash-kpi text-2xl font-semibold text-[#171717] dark:text-white">
                   {kpis.activeProjects}
                   <span className="text-xs font-normal text-[#737373] dark:text-zinc-500 ml-1.5">
                     / {scopedProjects.length} total
@@ -1059,21 +1098,21 @@ export function BuilderDashboard() {
                 </div>
               </div>
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Active Contractors</div>
-                <div className="font-mono text-2xl font-semibold text-[#171717] dark:text-white tabular-nums">
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Active Contractors</div>
+                <div className="bb-dash-kpi text-2xl font-semibold text-[#171717] dark:text-white">
                   {kpis.activeContractors}
                 </div>
               </div>
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Assigned Workforce</div>
-                <div className="font-mono text-2xl font-semibold text-[#171717] dark:text-white tabular-nums">
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Assigned Workforce</div>
+                <div className="bb-dash-kpi text-2xl font-semibold text-[#171717] dark:text-white">
                   {kpis.totalAssignedWorkforce}
                 </div>
               </div>
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Pending Approvals</div>
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Pending Approvals</div>
                 <div
-                  className={`font-mono text-2xl font-semibold tabular-nums ${
+                  className={`bb-dash-kpi text-2xl font-semibold ${
                     kpis.pendingApprovals > 0 ? 'text-[#B45309] dark:text-amber-400' : 'text-[#171717] dark:text-white'
                   }`}
                 >
@@ -1081,15 +1120,15 @@ export function BuilderDashboard() {
                 </div>
               </div>
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Verified Wage Spend</div>
-                <div className="font-mono text-2xl font-semibold text-[#15803D] dark:text-emerald-400 tabular-nums">
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Verified Wage Spend</div>
+                <div className="bb-dash-kpi text-2xl font-semibold text-[#15803D] dark:text-emerald-400">
                   ₹{kpis.verifiedWageExpenditure.toLocaleString('en-IN')}
                 </div>
               </div>
               <div className="p-4 sm:p-5 space-y-1">
-                <div className="text-xs text-[#737373] dark:text-zinc-400">Dispute Alerts</div>
+                <div className="text-xs font-medium text-[#737373] dark:text-zinc-400">Dispute Alerts</div>
                 <div
-                  className={`font-mono text-2xl font-semibold tabular-nums ${
+                  className={`bb-dash-kpi text-2xl font-semibold ${
                     kpis.openDisputes > 0 ? 'text-[#B91C1C] dark:text-red-400' : 'text-[#525252] dark:text-zinc-300'
                   }`}
                 >
@@ -1115,7 +1154,7 @@ export function BuilderDashboard() {
               transition={{ duration: 0.2, ease: BB_EASE }}
               className="space-y-6"
             >
-              <div className="p-6 rounded-xl bg-white dark:bg-[#0D0E14] border border-[#E7E5E4] dark:border-white/[0.08]">
+              <div className="p-5 sm:p-6 rounded-xl bb-dash-card">
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
                   <div className="space-y-1.5">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#737373] dark:text-zinc-400">
@@ -1207,37 +1246,37 @@ export function BuilderDashboard() {
                     title={`${inspectedProject.siteCode} Attendance Verification`}
                   />
 
-                  <div className="p-6 rounded-2xl bb-glass-dark space-y-4">
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Assigned Site Workforce ({scopedAssignments.length})
                     </h3>
                     {scopedAssignments.length === 0 ? (
-                      <p className="text-xs text-zinc-500">
+                      <p className="text-xs text-[#737373] dark:text-zinc-400">
                         No workers assigned to this site yet.
                       </p>
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
-                          <thead className="text-xs text-zinc-500 border-b border-zinc-200 dark:border-white/[0.08]">
+                          <thead className="text-xs text-[#737373] dark:text-zinc-400 border-b border-[#E7E5E4] dark:border-white/[0.08]">
                             <tr>
-                              <th className="pb-2 font-medium">Worker</th>
-                              <th className="pb-2 font-medium">Trade</th>
-                              <th className="pb-2 font-medium">Contractor</th>
-                              <th className="pb-2 font-medium text-right">Daily Rate</th>
-                              <th className="pb-2 font-medium text-right">Status</th>
+                              <th className="pb-2.5 font-medium">Worker</th>
+                              <th className="pb-2.5 font-medium">Trade</th>
+                              <th className="pb-2.5 font-medium">Contractor</th>
+                              <th className="pb-2.5 font-medium text-right">Daily Rate</th>
+                              <th className="pb-2.5 font-medium text-right">Status</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.06]">
+                          <tbody className="divide-y divide-[#E7E5E4] dark:divide-white/[0.06]">
                             {scopedAssignments.map((a) => (
                               <tr key={a.id}>
-                                <td className="py-2.5 font-medium text-zinc-900 dark:text-white">{a.workerName}</td>
-                                <td className="py-2.5 text-zinc-400">{a.trade}</td>
-                                <td className="py-2.5 text-zinc-400">{a.contractorName}</td>
-                                <td className="py-2.5 text-right font-mono tabular-nums text-zinc-900 dark:text-white">
+                                <td className="py-2.5 font-medium text-[#171717] dark:text-white">{a.workerName}</td>
+                                <td className="py-2.5 text-[#737373] dark:text-zinc-400">{a.trade}</td>
+                                <td className="py-2.5 text-[#737373] dark:text-zinc-400">{a.contractorName}</td>
+                                <td className="py-2.5 text-right bb-dash-kpi font-medium text-[#171717] dark:text-white">
                                   ₹{a.dailyWageInr.toLocaleString('en-IN')}
                                 </td>
                                 <td className="py-2.5 text-right">
-                                  <StatusText status={a.status} />
+                                  <StatusText status={a.status} theme={theme} />
                                 </td>
                               </tr>
                             ))}
@@ -1282,12 +1321,12 @@ export function BuilderDashboard() {
                   className="space-y-6"
                 >
                   {projects.length === 0 && (
-                    <div className="p-6 rounded-2xl bb-glass-dark-crimson flex flex-col md:flex-row md:items-center justify-between gap-4">
+                    <div className="p-5 sm:p-6 rounded-xl bb-dash-card border-[#FED7AA]/75 dark:border-red-500/25 flex flex-col md:flex-row md:items-center justify-between gap-4">
                       <div className="space-y-1">
-                        <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-white">
+                        <h2 className="text-base font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                           Launch Your Construction Command Centre
                         </h2>
-                        <p className="text-xs text-zinc-400 max-w-2xl">
+                        <p className="text-xs text-[#737373] dark:text-zinc-400 max-w-2xl leading-relaxed">
                           Create your first construction site using &ldquo;New Project&rdquo;, or
                           load clearly labelled development sample data (CR-HTB-26) to explore live
                           workforce distribution, approvals, and Agnes monitoring.
@@ -1297,9 +1336,9 @@ export function BuilderDashboard() {
                         <button
                           type="button"
                           onClick={handleBootstrapSample}
-                          className="px-4 py-2.5 bg-white/10 hover:bg-white/15 text-zinc-900 dark:text-white text-xs font-semibold rounded-lg inline-flex items-center gap-2 whitespace-nowrap"
+                          className="px-4 py-2 bg-[#F5F5F4] hover:bg-[#E7E5E4] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] border border-[#E7E5E4] dark:border-white/[0.1] text-[#171717] dark:text-white text-xs font-medium rounded-lg inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
                         >
-                          <Sparkles className="w-4 h-4 text-amber-400" />
+                          <Sparkles className="w-3.5 h-3.5 text-[#D97706] dark:text-amber-400" />
                           <span>Load Sample Data</span>
                         </button>
                         <button
@@ -1307,28 +1346,244 @@ export function BuilderDashboard() {
                           onClick={() => setCreateModal('project')}
                           className="px-4 py-2 bg-[#EA580C] hover:bg-[#C2410C] dark:bg-red-600 dark:hover:bg-red-500 text-white text-xs font-medium rounded-lg inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                         >
-                          <Plus className="w-4 h-4" />
+                          <Plus className="w-3.5 h-3.5" />
                           <span>Create Project</span>
                         </button>
                       </div>
                     </div>
                   )}
 
-                  {/* Featured Project Portfolio Row */}
+                  {/* Analytics Row 1: Workforce Distribution Donut & Attendance Overview Donut */}
+                  <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <DonutChartCard
+                      title="Workforce Distribution by Trade"
+                      subtitle="Active crew composition across construction trades"
+                      slices={workforceTradeData.slices}
+                      centerValue={workforceTradeData.totalWorkers}
+                      centerLabel="Total Crew"
+                      emptyMessage="No active workforce assigned yet"
+                      emptyHint="Assign workers through site contractors to populate trade distribution."
+                      footer={
+                        <div className="flex items-center justify-between gap-2">
+                          <span>Deduplicated across active site assignments &amp; rosters</span>
+                          <span className="bb-dash-kpi font-medium text-[#171717] dark:text-zinc-200">
+                            {workforceTradeData.slices.length} trade{' '}
+                            {workforceTradeData.slices.length === 1 ? 'category' : 'categories'}
+                          </span>
+                        </div>
+                      }
+                    />
+
+                    <DonutChartCard
+                      title="Attendance Overview"
+                      subtitle={
+                        attendanceDonutMode === 'today'
+                          ? `Daily presence & verification status (${todayKey})`
+                          : 'Cumulative shift verification breakdown across recorded shifts'
+                      }
+                      slices={attendanceBreakdown.slices}
+                      centerValue={`${attendanceBreakdown.presentPct}%`}
+                      centerLabel={attendanceDonutMode === 'today' ? 'Logged Today' : 'Verified'}
+                      emptyMessage="No attendance shifts recorded yet"
+                      emptyHint="Daily attendance marked by contractors and verified via OTP or Builder lock appears here."
+                      rightSlot={
+                        <div className="inline-flex items-center p-0.5 rounded-lg bg-[#F5F5F4] dark:bg-white/[0.05] border border-[#E7E5E4] dark:border-white/[0.08]">
+                          {(
+                            [
+                              ['today', 'Today'],
+                              ['all', 'All Shifts'],
+                            ] as const
+                          ).map(([modeId, label]) => (
+                            <button
+                              key={modeId}
+                              type="button"
+                              onClick={() => setAttendanceDonutMode(modeId)}
+                              className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors cursor-pointer ${
+                                attendanceDonutMode === modeId
+                                  ? 'bg-white dark:bg-white/[0.12] text-[#171717] dark:text-white shadow-xs'
+                                  : 'text-[#737373] dark:text-zinc-400 hover:text-[#171717] dark:hover:text-white'
+                              }`}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      }
+                      footer={
+                        <div className="flex items-center justify-between gap-2 bb-dash-kpi">
+                          <span>
+                            {attendanceBreakdown.presentCount} verified ·{' '}
+                            {attendanceBreakdown.pendingCount} pending ·{' '}
+                            {attendanceBreakdown.absentOrFlaggedCount}{' '}
+                            {attendanceDonutMode === 'today' ? 'absent' : 'flagged'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setTab('audit')}
+                            className="font-medium text-[#EA580C] dark:text-red-400 hover:underline cursor-pointer"
+                          >
+                            Audit shifts
+                          </button>
+                        </div>
+                      }
+                    />
+                  </section>
+
+                  {/* Analytics Row 2: Wage Distribution Bar Chart & Site Performance Comparison */}
+                  <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                    <WageBarChartCard
+                      title="Wage Distribution"
+                      subtitle="Allocated payroll, verified paid disbursements, and pending balances"
+                      totals={wageDistribution.totals}
+                      bySite={wageDistribution.bySite}
+                      allowSiteComparison={!effectiveProjectFilter}
+                    />
+
+                    <SitePerformanceChartCard
+                      sites={sitePerformanceData}
+                      onSelectSite={openProjectDetail}
+                    />
+                  </section>
+
+                  {/* Analytics Row 3: Wage Expenditure Trends Line Chart & Awaiting Verification Queue */}
+                  <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                    <div className="xl:col-span-7">
+                      <WageTrendLineChartCard
+                        series={wageTrendSeries}
+                        period={wageTrendPeriod}
+                        onPeriodChange={setWageTrendPeriod}
+                      />
+                    </div>
+
+                    {/* Actionable Work & Attendance Approvals Queue */}
+                    <section className="xl:col-span-5 p-5 sm:p-6 rounded-xl bb-dash-card flex flex-col justify-between gap-4">
+                      <div className="space-y-4">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
+                              Awaiting Verification
+                            </h3>
+                            <p className="text-xs text-[#737373] dark:text-zinc-400 mt-0.5">
+                              Approve work logs or lock verified attendance directly
+                            </p>
+                          </div>
+                          <span className="bb-dash-kpi text-xs font-medium text-[#B45309] dark:text-amber-400">
+                            {kpis.pendingApprovals} pending
+                          </span>
+                        </div>
+
+                        {pendingWorkQueue.length === 0 && pendingAttendanceQueue.length === 0 ? (
+                          <div className="py-10 text-center text-xs text-[#737373] dark:text-zinc-400 border border-dashed border-[#E7E5E4] dark:border-white/[0.1] rounded-lg bg-[#FAFAF9]/60 dark:bg-white/[0.015]">
+                            All submitted work logs and attendance shifts have been reviewed.
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5">
+                            {pendingWorkQueue.slice(0, 2).map((wr) => (
+                              <div
+                                key={wr.id}
+                                className="p-3.5 rounded-lg bb-dash-surface-subtle space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-[#171717] dark:text-white truncate">
+                                      {wr.taskTitle}
+                                    </div>
+                                    <div className="text-[11px] text-[#737373] dark:text-zinc-400 truncate bb-dash-kpi">
+                                      {wr.workerName} · {wr.projectName} · ₹
+                                      {wr.agreedWageInr.toLocaleString('en-IN')}
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-medium text-[#737373] dark:text-zinc-500 shrink-0">
+                                    Work
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReviewWork(wr.id, 'Approved')}
+                                    className="px-2.5 py-1 rounded-md bg-emerald-600/15 hover:bg-emerald-600/25 text-[#15803D] dark:text-emerald-300 text-[11px] font-medium cursor-pointer transition-colors"
+                                  >
+                                    Approve
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReviewWork(wr.id, 'Flagged')}
+                                    className="px-2.5 py-1 rounded-md bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-red-950/40 dark:hover:bg-red-900/50 text-[#B91C1C] dark:text-red-300 border border-[#FECACA] dark:border-red-900/50 text-[11px] font-medium cursor-pointer transition-colors"
+                                  >
+                                    Flag
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+
+                            {pendingAttendanceQueue.slice(0, 2).map((att) => (
+                              <div
+                                key={att.id}
+                                className="p-3.5 rounded-lg bb-dash-surface-subtle space-y-2"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-semibold text-[#171717] dark:text-white truncate">
+                                      {att.workerName} · {att.shiftType} ({att.dateKey})
+                                    </div>
+                                    <div className="text-[11px] text-[#737373] dark:text-zinc-400 truncate bb-dash-kpi">
+                                      {att.projectName} · ₹
+                                      {att.wageEarnedInr.toLocaleString('en-IN')}{' '}
+                                      {att.otpVerified ? '· OTP Verified' : '· Unconfirmed OTP'}
+                                    </div>
+                                  </div>
+                                  <span className="text-[11px] font-medium text-[#737373] dark:text-zinc-500 shrink-0">
+                                    Shift
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVerifyAttendance(att.id, 'Verified')}
+                                    className="px-2.5 py-1 rounded-md bg-emerald-600/15 hover:bg-emerald-600/25 text-[#15803D] dark:text-emerald-300 text-[11px] font-medium cursor-pointer transition-colors"
+                                  >
+                                    Verify &amp; Lock
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleVerifyAttendance(att.id, 'Flagged')}
+                                    className="px-2.5 py-1 rounded-md bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-red-950/40 dark:hover:bg-red-900/50 text-[#B91C1C] dark:text-red-300 border border-[#FECACA] dark:border-red-900/50 text-[11px] font-medium cursor-pointer transition-colors"
+                                  >
+                                    Flag
+                                  </button>
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setTab('audit')}
+                        className="text-xs font-medium text-[#EA580C] hover:text-[#C2410C] dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 pt-3 border-t border-[#E7E5E4] dark:border-white/[0.07] cursor-pointer transition-colors"
+                      >
+                        <span>Open Full Approvals &amp; Audit Queue</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </section>
+                  </section>
+
+                  {/* Active Project Portfolio Row */}
                   <section className="space-y-3">
                     <div className="flex items-center justify-between gap-4">
                       <div>
-                        <h2 className="font-display text-lg font-bold text-zinc-900 dark:text-white">
+                        <h2 className="text-base font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                           Active Project Portfolio
                         </h2>
-                        <p className="text-xs text-zinc-400">
+                        <p className="text-xs text-[#737373] dark:text-zinc-400">
                           Click any construction site to open its full operational inspector
                         </p>
                       </div>
                       <button
                         type="button"
                         onClick={() => setTab('projects')}
-                        className="text-xs font-medium text-red-400 hover:text-red-300 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                        className="text-xs font-medium text-[#EA580C] hover:text-[#C2410C] dark:text-red-400 dark:hover:text-red-300 inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
                       >
                         <span>Manage All Sites</span>
                         <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1336,7 +1591,7 @@ export function BuilderDashboard() {
                     </div>
 
                     {scopedProjects.length === 0 ? (
-                      <div className="p-10 rounded-xl bg-zinc-100 dark:bg-[#111116] border border-dashed border-zinc-200 dark:border-white/10 text-center text-sm text-zinc-500">
+                      <div className="p-10 rounded-xl bb-dash-card border-dashed text-center text-sm text-[#737373] dark:text-zinc-400">
                         No projects match the current filter.
                       </div>
                     ) : (
@@ -1370,31 +1625,31 @@ export function BuilderDashboard() {
                                   openProjectDetail(p.id);
                                 }
                               }}
-                              className="p-5 rounded-2xl bb-glass-dark hover:border-[#2DD4BF]/45 transition-all duration-200 hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between gap-4 group"
+                              className="p-5 rounded-xl bb-dash-card bb-dash-card-interactive hover:-translate-y-0.5 cursor-pointer flex flex-col justify-between gap-4 group"
                             >
-                              <div className="space-y-2.5">
+                              <div className="space-y-2">
                                 <div className="flex items-start justify-between gap-3">
                                   <div className="min-w-0">
-                                    <div className="flex items-center gap-2 text-[11px] font-mono text-zinc-400">
-                                      <span className="text-red-400 font-semibold">
+                                    <div className="flex items-center gap-2 text-[11px] font-mono text-[#737373] dark:text-zinc-400">
+                                      <span className="text-[#EA580C] dark:text-red-400 font-semibold">
                                         {p.siteCode}
                                       </span>
                                       {p.siteCode === 'CR-HTB-26' && (
                                         <>
                                           <span aria-hidden="true">·</span>
-                                          <span className="text-amber-400">Sample Data</span>
+                                          <span className="text-[#B45309] dark:text-amber-400">Sample Data</span>
                                         </>
                                       )}
                                     </div>
-                                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white group-hover:text-red-400 truncate mt-0.5">
+                                    <h3 className="text-sm font-semibold text-[#171717] dark:text-white group-hover:text-[#EA580C] dark:group-hover:text-red-400 truncate mt-0.5 transition-colors">
                                       {p.name}
                                     </h3>
                                   </div>
-                                  <StatusText status={p.status} />
+                                  <StatusText status={p.status} theme={theme} />
                                 </div>
 
-                                <div className="flex items-center gap-1.5 text-xs text-zinc-400 truncate">
-                                  <MapPin className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                                <div className="flex items-center gap-1.5 text-xs text-[#737373] dark:text-zinc-400 truncate">
+                                  <MapPin className="w-3.5 h-3.5 text-[#A8A29E] dark:text-zinc-500 shrink-0" />
                                   <span className="truncate">{p.siteLocation}</span>
                                 </div>
                               </div>
@@ -1402,12 +1657,12 @@ export function BuilderDashboard() {
                               <div className="space-y-3">
                                 <div className="space-y-1.5">
                                   <div className="flex items-center justify-between text-xs">
-                                    <span className="text-zinc-500">Completion Progress</span>
-                                    <span className="font-mono font-semibold text-zinc-900 dark:text-white tabular-nums">
+                                    <span className="text-[#737373] dark:text-zinc-400">Completion Progress</span>
+                                    <span className="bb-dash-kpi font-semibold text-[#171717] dark:text-white">
                                       {p.progressPercent}%
                                     </span>
                                   </div>
-                                  <div className="h-1.5 bg-white/[0.08] rounded-full overflow-hidden">
+                                  <div className="h-1.5 bg-[#F5F5F4] dark:bg-white/[0.08] rounded-full overflow-hidden">
                                     <div
                                       style={{ width: `${p.progressPercent}%` }}
                                       className="h-full bg-[#EA580C] dark:bg-red-500 rounded-full transition-all"
@@ -1415,24 +1670,26 @@ export function BuilderDashboard() {
                                   </div>
                                 </div>
 
-                                <div className="pt-3 border-t border-zinc-200/80 dark:border-white/[0.06] grid grid-cols-3 gap-2 text-xs">
+                                <div className="pt-3 border-t border-[#E7E5E4] dark:border-white/[0.07] grid grid-cols-3 gap-2 text-xs">
                                   <div>
-                                    <div className="text-[11px] text-zinc-500">Workforce</div>
-                                    <div className="font-mono font-semibold text-zinc-900 dark:text-white tabular-nums">
+                                    <div className="text-[11px] text-[#737373] dark:text-zinc-500">Workforce</div>
+                                    <div className="bb-dash-kpi font-semibold text-[#171717] dark:text-white">
                                       {siteWorkforce}
                                     </div>
                                   </div>
                                   <div>
-                                    <div className="text-[11px] text-zinc-500">Paid Wages</div>
-                                    <div className="font-mono font-semibold text-emerald-400 tabular-nums">
+                                    <div className="text-[11px] text-[#737373] dark:text-zinc-500">Paid Wages</div>
+                                    <div className="bb-dash-kpi font-semibold text-[#15803D] dark:text-emerald-400">
                                       ₹{sitePaid.toLocaleString('en-IN')}
                                     </div>
                                   </div>
                                   <div className="text-right">
-                                    <div className="text-[11px] text-zinc-500">Pending Audit</div>
+                                    <div className="text-[11px] text-[#737373] dark:text-zinc-500">Pending Audit</div>
                                     <div
-                                      className={`font-mono font-semibold tabular-nums ${
-                                        sitePending > 0 ? 'text-amber-400' : 'text-zinc-400'
+                                      className={`bb-dash-kpi font-semibold ${
+                                        sitePending > 0
+                                          ? 'text-[#B45309] dark:text-amber-400'
+                                          : 'text-[#737373] dark:text-zinc-400'
                                       }`}
                                     >
                                       {sitePending}
@@ -1447,145 +1704,9 @@ export function BuilderDashboard() {
                     )}
                   </section>
 
-                  {/* 3-Column Construction Analytics & Pending Verification Queue */}
-                  <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-                    <div className="xl:col-span-4">
-                      <WorkforceDistributionChart
-                        title="Site-Wise Workforce Distribution"
-                        subtitle="Assigned headcount & daily wage run-rate per site"
-                        slices={workforceBySite}
-                        emptyText="Assign contractors and workers to projects to view site distribution."
-                        onSelectSlice={openProjectDetail}
-                      />
-                    </div>
-
-                    <div className="xl:col-span-4">
-                      <WageExpenditureSummary
-                        attendance={scopedAttendance}
-                        payments={scopedPayments}
-                        totalBudgetInr={kpis.totalBudget}
-                        title="Wage Expenditure Overview"
-                      />
-                    </div>
-
-                    {/* Actionable Work & Attendance Approvals Queue */}
-                    <div className="xl:col-span-4 p-6 rounded-2xl bb-glass-dark flex flex-col justify-between gap-4">
-                      <div className="space-y-4">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
-                              Awaiting Verification
-                            </h3>
-                            <p className="text-xs text-zinc-400 mt-0.5">
-                              Approve work logs or lock verified attendance directly
-                            </p>
-                          </div>
-                          <span className="font-mono text-xs text-amber-400 tabular-nums">
-                            {kpis.pendingApprovals} pending
-                          </span>
-                        </div>
-
-                        {pendingWorkQueue.length === 0 && pendingAttendanceQueue.length === 0 ? (
-                          <div className="py-8 text-center text-xs text-zinc-500 border border-dashed border-zinc-200 dark:border-white/[0.08] rounded-lg">
-                            All submitted work logs and attendance shifts have been reviewed.
-                          </div>
-                        ) : (
-                          <div className="space-y-2.5">
-                            {pendingWorkQueue.slice(0, 2).map((wr) => (
-                              <div
-                                key={wr.id}
-                                className="p-3.5 rounded-lg bg-zinc-50 dark:bg-[#07070B] border border-zinc-200 dark:border-white/[0.07] space-y-2"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
-                                      {wr.taskTitle}
-                                    </div>
-                                    <div className="text-[11px] text-zinc-400 truncate">
-                                      {wr.workerName} · {wr.projectName} · ₹
-                                      {wr.agreedWageInr.toLocaleString('en-IN')}
-                                    </div>
-                                  </div>
-                                  <span className="text-[11px] font-mono text-zinc-500 shrink-0">
-                                    Work
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReviewWork(wr.id, 'Approved')}
-                                    className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium"
-                                  >
-                                    Approve
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleReviewWork(wr.id, 'Flagged')}
-                                    className="px-2.5 py-1 rounded bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-red-950/40 dark:hover:bg-red-900/50 text-[#B91C1C] dark:text-red-300 border border-[#FECACA] dark:border-red-900/50 text-[11px] font-medium cursor-pointer transition-colors"
-                                  >
-                                    Flag
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-
-                            {pendingAttendanceQueue.slice(0, 2).map((att) => (
-                              <div
-                                key={att.id}
-                                className="p-3.5 rounded-lg bg-zinc-50 dark:bg-[#07070B] border border-zinc-200 dark:border-white/[0.07] space-y-2"
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-zinc-900 dark:text-white truncate">
-                                      {att.workerName} · {att.shiftType} ({att.dateKey})
-                                    </div>
-                                    <div className="text-[11px] text-zinc-400 truncate">
-                                      {att.projectName} · ₹
-                                      {att.wageEarnedInr.toLocaleString('en-IN')}{' '}
-                                      {att.otpVerified ? '· OTP Verified' : '· Unconfirmed OTP'}
-                                    </div>
-                                  </div>
-                                  <span className="text-[11px] font-mono text-zinc-500 shrink-0">
-                                    Shift
-                                  </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleVerifyAttendance(att.id, 'Verified')}
-                                    className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-medium"
-                                  >
-                                    Verify &amp; Lock
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleVerifyAttendance(att.id, 'Flagged')}
-                                    className="px-2.5 py-1 rounded bg-[#FEF2F2] hover:bg-[#FEE2E2] dark:bg-red-950/40 dark:hover:bg-red-900/50 text-[#B91C1C] dark:text-red-300 border border-[#FECACA] dark:border-red-900/50 text-[11px] font-medium cursor-pointer transition-colors"
-                                  >
-                                    Flag
-                                  </button>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setTab('audit')}
-                        className="text-xs font-medium text-zinc-700 dark:text-zinc-300 hover:text-white inline-flex items-center gap-1 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06]"
-                      >
-                        <span>Open Full Approvals &amp; Audit Queue</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </section>
-
-                  {/* Bottom Operational Split: Attendance Trend + Site Activity + Agnes Rail */}
-                  <section className="grid grid-cols-1 xl:grid-cols-12 gap-6">
-                    <div className="xl:col-span-7 space-y-6">
-                      <AttendanceTrendChart attendance={scopedAttendance} />
+                  {/* Bottom Operational Split: Live Site Activity + Agnes Assistant */}
+                  <section className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                    <div className="xl:col-span-7">
                       <SiteActivityTimeline
                         attendance={scopedAttendance}
                         workRecords={scopedWorkRecords}
@@ -1637,10 +1758,10 @@ export function BuilderDashboard() {
                 >
                   <div className="flex flex-wrap items-center justify-between gap-4">
                     <div>
-                      <h2 className="font-display text-xl font-bold text-zinc-900 dark:text-white">
+                      <h2 className="text-base font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                         Construction Projects &amp; Site Contractors
                       </h2>
-                      <p className="text-xs text-zinc-400">
+                      <p className="text-xs text-[#737373] dark:text-zinc-400">
                         Select a project to inspect workforce, approvals, and site expenditure
                       </p>
                     </div>
@@ -1648,7 +1769,7 @@ export function BuilderDashboard() {
                       <button
                         type="button"
                         onClick={() => setCreateModal('contractor')}
-                        className="px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-zinc-900 dark:text-white inline-flex items-center gap-1.5"
+                        className="px-3.5 py-2 rounded-lg bg-[#F5F5F4] hover:bg-[#E7E5E4] dark:bg-white/[0.08] dark:hover:bg-white/[0.12] border border-[#E7E5E4] dark:border-white/[0.1] text-xs font-medium text-[#171717] dark:text-white inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
                         <Users className="w-3.5 h-3.5" />
                         <span>Associate Contractor</span>
@@ -1664,11 +1785,11 @@ export function BuilderDashboard() {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                     <div className="lg:col-span-8 space-y-4">
                       {projects.length === 0 ? (
-                        <div className="p-10 rounded-xl bg-zinc-100 dark:bg-[#111116] border border-zinc-200 dark:border-white/[0.08] text-center space-y-3">
-                          <p className="text-sm text-zinc-400">No construction projects yet.</p>
+                        <div className="p-10 rounded-xl bb-dash-card text-center space-y-3">
+                          <p className="text-sm text-[#737373] dark:text-zinc-400">No construction projects yet.</p>
                           <button
                             type="button"
                             onClick={() => setCreateModal('project')}
@@ -1686,36 +1807,36 @@ export function BuilderDashboard() {
                           return (
                             <div
                               key={p.id}
-                              className="p-5 rounded-2xl bb-glass-dark hover:border-white/25 transition-all space-y-4"
+                              className="p-5 rounded-xl bb-dash-card bb-dash-card-interactive space-y-4"
                             >
                               <div className="flex flex-wrap items-start justify-between gap-3">
                                 <div>
-                                  <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
-                                    <span className="text-red-400 font-semibold">{p.siteCode}</span>
+                                  <div className="flex items-center gap-2 text-xs font-mono text-[#737373] dark:text-zinc-400">
+                                    <span className="text-[#EA580C] dark:text-red-400 font-semibold">{p.siteCode}</span>
                                     <span>·</span>
                                     <span>{p.siteLocation}</span>
                                     {p.siteCode === 'CR-HTB-26' && (
                                       <>
                                         <span>·</span>
-                                        <span className="text-amber-400">Sample Data</span>
+                                        <span className="text-[#B45309] dark:text-amber-400">Sample Data</span>
                                       </>
                                     )}
                                   </div>
-                                  <h3 className="font-display text-lg font-bold text-zinc-900 dark:text-white mt-0.5">
+                                  <h3 className="text-base font-semibold text-[#171717] dark:text-white mt-0.5">
                                     {p.name}
                                   </h3>
                                 </div>
-                                <StatusText status={p.status} />
+                                <StatusText status={p.status} theme={theme} />
                               </div>
 
                               <div className="space-y-1.5">
                                 <div className="flex items-center justify-between text-xs">
-                                  <span className="text-zinc-400">Execution Progress</span>
-                                  <span className="font-mono text-zinc-900 dark:text-white tabular-nums">
+                                  <span className="text-[#737373] dark:text-zinc-400">Execution Progress</span>
+                                  <span className="bb-dash-kpi font-semibold text-[#171717] dark:text-white">
                                     {p.progressPercent}%
                                   </span>
                                 </div>
-                                <div className="h-2 bg-white/10 rounded-full overflow-hidden">
+                                <div className="h-1.5 bg-[#F5F5F4] dark:bg-white/[0.08] rounded-full overflow-hidden">
                                   <div
                                     className="h-full bg-[#EA580C] dark:bg-red-500 transition-all"
                                     style={{ width: `${p.progressPercent}%` }}
@@ -1723,8 +1844,8 @@ export function BuilderDashboard() {
                                 </div>
                               </div>
 
-                              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-zinc-200/80 dark:border-white/[0.06] text-xs text-zinc-400">
-                                <span className="font-mono tabular-nums">
+                              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E7E5E4] dark:border-white/[0.07] text-xs text-[#737373] dark:text-zinc-400">
+                                <span className="bb-dash-kpi">
                                   Budget: ₹{p.budgetInr.toLocaleString('en-IN')} ·{' '}
                                   {p.contractorIds.length} contractor(s) · {siteWorkers} worker(s)
                                 </span>
@@ -1732,7 +1853,7 @@ export function BuilderDashboard() {
                                   <button
                                     type="button"
                                     onClick={() => handleUpdateProgress(p, p.progressPercent + 10)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-800 dark:text-zinc-200 font-medium cursor-pointer"
+                                    className="px-2.5 py-1.5 rounded-lg bg-[#F5F5F4] hover:bg-[#E7E5E4] dark:bg-white/[0.06] dark:hover:bg-white/[0.1] text-[#171717] dark:text-zinc-200 font-medium cursor-pointer transition-colors"
                                   >
                                     +10% Progress
                                   </button>
@@ -1752,34 +1873,34 @@ export function BuilderDashboard() {
                       )}
                     </div>
 
-                    <div className="lg:col-span-4 p-6 rounded-2xl bb-glass-dark space-y-4 h-fit">
+                    <div className="lg:col-span-4 p-5 sm:p-6 rounded-xl bb-dash-card space-y-4 h-fit">
                       <div className="flex items-center justify-between">
-                        <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                        <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                           Associated Contractors ({contractors.length})
                         </h3>
                         <button
                           type="button"
                           onClick={() => setCreateModal('contractor')}
-                          className="text-xs text-red-400 hover:text-red-300 font-medium cursor-pointer"
+                          className="text-xs text-[#EA580C] hover:text-[#C2410C] dark:text-red-400 dark:hover:text-red-300 font-medium cursor-pointer"
                         >
                           + Add
                         </button>
                       </div>
                       {contractors.length === 0 ? (
-                        <p className="text-xs text-zinc-500">No contractors linked yet.</p>
+                        <p className="text-xs text-[#737373] dark:text-zinc-400">No contractors linked yet.</p>
                       ) : (
-                        <div className="divide-y divide-zinc-200 dark:divide-white/[0.06]">
+                        <div className="divide-y divide-[#E7E5E4] dark:divide-white/[0.06]">
                           {contractors.map((c) => (
                             <div key={c.id} className="py-3 space-y-0.5">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-sm font-medium text-zinc-900 dark:text-white">
+                                <span className="text-sm font-medium text-[#171717] dark:text-white">
                                   {c.displayName}
                                 </span>
-                                <span className="font-mono text-[11px] text-zinc-500">
+                                <span className="font-mono text-[11px] text-[#737373] dark:text-zinc-500">
                                   {c.userId.slice(0, 10)}
                                 </span>
                               </div>
-                              <div className="text-xs text-zinc-400">
+                              <div className="text-xs text-[#737373] dark:text-zinc-400">
                                 {c.firmName} · {c.specialization}
                               </div>
                             </div>
@@ -1832,45 +1953,45 @@ export function BuilderDashboard() {
                   </div>
 
                   {/* Wage Protection & Batch Wage-Lock Control Bar */}
-                  <div className="p-5 rounded-2xl bb-glass-dark border border-zinc-200 dark:border-white/[0.09] space-y-4">
+                  <div className="p-5 rounded-xl bb-dash-card space-y-4">
                     <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1">
-                        <div className="p-3 rounded-xl bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200 dark:border-white/[0.07]">
-                          <div className="text-[11px] text-zinc-400">Logged Shift Wages</div>
-                          <div className="font-mono text-lg font-bold text-zinc-900 dark:text-white tabular-nums">
+                        <div className="p-3.5 rounded-lg bb-dash-surface-subtle">
+                          <div className="text-[11px] text-[#737373] dark:text-zinc-400">Logged Shift Wages</div>
+                          <div className="bb-dash-kpi text-lg font-semibold text-[#171717] dark:text-white">
                             ₹{wageReconciliation.totalLoggedInr.toLocaleString('en-IN')}
                           </div>
-                          <div className="text-[10px] text-zinc-500">
+                          <div className="text-[10px] text-[#737373] dark:text-zinc-500">
                             Skilled ₹{wageReconciliation.skilledWagesInr.toLocaleString('en-IN')} ·
                             Dihadi ₹{wageReconciliation.dihadiWagesInr.toLocaleString('en-IN')}
                           </div>
                         </div>
-                        <div className="p-3 rounded-xl bg-emerald-500/[0.08] border border-emerald-500/25">
-                          <div className="text-[11px] text-emerald-700 dark:text-emerald-300">Permanently Locked</div>
-                          <div className="font-mono text-lg font-bold text-emerald-700 dark:text-emerald-300 tabular-nums">
+                        <div className="p-3.5 rounded-lg bg-emerald-500/[0.07] border border-emerald-500/20">
+                          <div className="text-[11px] text-[#15803D] dark:text-emerald-300">Permanently Locked</div>
+                          <div className="bb-dash-kpi text-lg font-semibold text-[#15803D] dark:text-emerald-300">
                             ₹{wageReconciliation.lockedWagesInr.toLocaleString('en-IN')}
                           </div>
-                          <div className="text-[10px] text-emerald-400/80">
+                          <div className="text-[10px] text-[#15803D]/80 dark:text-emerald-400/80">
                             {wageReconciliation.lockedShiftCount} immutable shift
                             {wageReconciliation.lockedShiftCount === 1 ? '' : 's'}
                           </div>
                         </div>
-                        <div className="p-3 rounded-xl bg-amber-500/[0.08] border border-amber-500/25">
-                          <div className="text-[11px] text-amber-700 dark:text-amber-300">Awaiting Wage-Lock</div>
-                          <div className="font-mono text-lg font-bold text-amber-700 dark:text-amber-300 tabular-nums">
+                        <div className="p-3.5 rounded-lg bg-amber-500/[0.07] border border-amber-500/20">
+                          <div className="text-[11px] text-[#B45309] dark:text-amber-300">Awaiting Wage-Lock</div>
+                          <div className="bb-dash-kpi text-lg font-semibold text-[#B45309] dark:text-amber-300">
                             ₹{wageReconciliation.unlockedPendingInr.toLocaleString('en-IN')}
                           </div>
-                          <div className="text-[10px] text-amber-400/80">
+                          <div className="text-[10px] text-[#B45309]/80 dark:text-amber-400/80">
                             {wageReconciliation.unlockedShiftCount} open shift
                             {wageReconciliation.unlockedShiftCount === 1 ? '' : 's'}
                           </div>
                         </div>
-                        <div className="p-3 rounded-xl bg-zinc-50 dark:bg-white/[0.03] border border-zinc-200 dark:border-white/[0.07]">
-                          <div className="text-[11px] text-zinc-400">Net Unpaid Balance</div>
-                          <div className="font-mono text-lg font-bold text-zinc-900 dark:text-white tabular-nums">
+                        <div className="p-3.5 rounded-lg bb-dash-surface-subtle">
+                          <div className="text-[11px] text-[#737373] dark:text-zinc-400">Net Unpaid Balance</div>
+                          <div className="bb-dash-kpi text-lg font-semibold text-[#171717] dark:text-white">
                             ₹{wageReconciliation.netUnpaidBalanceInr.toLocaleString('en-IN')}
                           </div>
-                          <div className="text-[10px] text-zinc-500">
+                          <div className="text-[10px] text-[#737373] dark:text-zinc-500">
                             Paid ₹{wageReconciliation.paidOutInr.toLocaleString('en-IN')} · Queued ₹
                             {wageReconciliation.pendingPayoutInr.toLocaleString('en-IN')}
                           </div>
@@ -1882,7 +2003,7 @@ export function BuilderDashboard() {
                           type="button"
                           disabled={batchLocking}
                           onClick={handleBatchLockPendingShifts}
-                          className="min-h-[44px] px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+                          className="min-h-[42px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
                         >
                           <Lock className="w-4 h-4" />
                           <span>
@@ -1895,12 +2016,12 @@ export function BuilderDashboard() {
                     </div>
                   </div>
 
-                  <div className="p-6 rounded-2xl bb-glass-dark space-y-4">
+                  <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
                     <div className="flex items-center justify-between">
-                      <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                      <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                         Attendance Verification &amp; Immutable Lock ({filteredAttendance.length})
                       </h3>
-                      <span className="text-xs text-zinc-500">
+                      <span className="text-xs text-[#737373] dark:text-zinc-400">
                         Verified shifts lock permanently against edits
                       </span>
                     </div>
@@ -1937,7 +2058,7 @@ export function BuilderDashboard() {
                                   ₹{rec.wageEarnedInr.toLocaleString('en-IN')}
                                 </td>
                                 <td className="py-3">
-                                  <StatusText status={rec.status} />
+                                  <StatusText status={rec.status} theme={theme} />
                                 </td>
                                 <td className="py-3 text-right">
                                   {rec.locked || rec.status === 'Verified' ? (
@@ -1971,23 +2092,23 @@ export function BuilderDashboard() {
                     )}
                   </div>
 
-                  <div className="p-6 rounded-2xl bb-glass-dark space-y-4">
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Work-Completion Submissions ({scopedWorkRecords.length})
                     </h3>
                     {scopedWorkRecords.length === 0 ? (
-                      <p className="text-sm text-zinc-500">No work records submitted yet.</p>
+                      <p className="text-sm text-[#737373] dark:text-zinc-400">No work records submitted yet.</p>
                     ) : (
                       <div className="space-y-3">
                         {scopedWorkRecords.map((wr) => (
                           <div
                             key={wr.id}
-                            className="p-4 rounded-xl bg-zinc-50 dark:bg-[#07070B] border border-zinc-200 dark:border-white/[0.08] flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                            className="p-4 rounded-lg bb-dash-surface-subtle flex flex-col sm:flex-row sm:items-center justify-between gap-4"
                           >
                             <div className="space-y-1">
                               <div className="flex flex-wrap items-center gap-3">
-                                <span className="font-semibold text-zinc-900 dark:text-white">{wr.taskTitle}</span>
-                                <StatusText status={wr.builderReviewStatus} />
+                                <span className="font-semibold text-[#171717] dark:text-white">{wr.taskTitle}</span>
+                                <StatusText status={wr.builderReviewStatus} theme={theme} />
                               </div>
                               <p className="text-xs text-zinc-400">{wr.workSummary}</p>
                               <div className="text-xs font-mono text-zinc-500 tabular-nums">
@@ -2051,17 +2172,17 @@ export function BuilderDashboard() {
                         totalBudgetInr={kpis.totalBudget}
                       />
                     </div>
-                    <div className="lg:col-span-7 p-6 rounded-2xl bb-glass-dark space-y-4">
+                    <div className="lg:col-span-7 p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                        <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                           Append-Only Payment Event Trail
                         </h3>
-                        <span className="text-xs font-mono text-zinc-500 tabular-nums">
+                        <span className="text-xs font-medium text-[#737373] dark:text-zinc-400 tabular-nums">
                           {paymentEvents.length} events
                         </span>
                       </div>
                       {paymentEvents.length === 0 ? (
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-[#737373] dark:text-zinc-400">
                           Payment gateway events will stream here once contractors initiate wage
                           payouts.
                         </p>
@@ -2070,13 +2191,13 @@ export function BuilderDashboard() {
                           {paymentEvents.slice(0, 10).map((ev) => (
                             <div
                               key={ev.id}
-                              className="p-3 rounded-lg bg-zinc-50 dark:bg-[#0B0B0F] border border-zinc-200/80 dark:border-white/[0.06] flex items-center justify-between gap-3 text-xs"
+                              className="p-3 rounded-lg bb-dash-surface-subtle flex items-center justify-between gap-3 text-xs"
                             >
                               <div className="min-w-0">
-                                <span className="font-mono text-zinc-700 dark:text-zinc-300">{ev.eventType}</span>
-                                <p className="text-zinc-500 mt-0.5 truncate">{ev.details}</p>
+                                <span className="font-mono text-[#171717] dark:text-zinc-200">{ev.eventType}</span>
+                                <p className="text-[#737373] dark:text-zinc-400 mt-0.5 truncate">{ev.details}</p>
                               </div>
-                              <StatusText status={ev.statusAfter} />
+                              <StatusText status={ev.statusAfter} theme={theme} />
                             </div>
                           ))}
                         </div>
@@ -2116,18 +2237,18 @@ export function BuilderDashboard() {
                     </div>
                   </div>
 
-                  <div className="p-6 rounded-2xl bb-glass-dark space-y-4">
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Site Wage Payments Compliance Ledger ({filteredPayments.length})
                     </h3>
                     {filteredPayments.length === 0 ? (
-                      <p className="text-sm text-zinc-500">
+                      <p className="text-sm text-[#737373] dark:text-zinc-400">
                         No contractor wage payments match the current filter.
                       </p>
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-left text-sm">
-                          <thead className="text-xs text-zinc-500 border-b border-zinc-200 dark:border-white/[0.08]">
+                          <thead className="text-xs text-[#737373] dark:text-zinc-400 border-b border-[#E7E5E4] dark:border-white/[0.08]">
                             <tr>
                               <th className="pb-2.5 font-medium">Payment Ref</th>
                               <th className="pb-2.5 font-medium">Worker &amp; Contractor</th>
@@ -2136,26 +2257,26 @@ export function BuilderDashboard() {
                               <th className="pb-2.5 font-medium text-right">Audit Action</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y divide-zinc-200 dark:divide-white/[0.06]">
+                          <tbody className="divide-y divide-[#E7E5E4] dark:divide-white/[0.06]">
                             {filteredPayments.map((p) => (
-                              <tr key={p.id} className="hover:bg-zinc-50/90 dark:bg-white/[0.02]">
-                                <td className="py-3 font-mono text-xs text-zinc-700 dark:text-zinc-300">
+                              <tr key={p.id} className="hover:bg-[#FAFAF9] dark:hover:bg-white/[0.02]">
+                                <td className="py-3 font-mono text-xs text-[#525252] dark:text-zinc-300">
                                   <div>{p.internalPaymentId}</div>
                                   {p.razorpayPaymentId && (
-                                    <div className="text-zinc-500">{p.razorpayPaymentId}</div>
+                                    <div className="text-[#737373] dark:text-zinc-500">{p.razorpayPaymentId}</div>
                                   )}
                                 </td>
                                 <td className="py-3">
-                                  <div className="font-medium text-zinc-900 dark:text-white">{p.workerName}</div>
-                                  <div className="text-xs text-zinc-500">
+                                  <div className="font-medium text-[#171717] dark:text-white">{p.workerName}</div>
+                                  <div className="text-xs text-[#737373] dark:text-zinc-400">
                                     By {p.contractorName} · {p.projectName}
                                   </div>
                                 </td>
-                                <td className="py-3 text-right font-mono font-bold tabular-nums text-zinc-900 dark:text-white">
+                                <td className="py-3 text-right bb-dash-kpi font-semibold text-[#171717] dark:text-white">
                                   ₹{p.amountInr.toLocaleString('en-IN')}
                                 </td>
                                 <td className="py-3">
-                                  <StatusText status={p.status} />
+                                  <StatusText status={p.status} theme={theme} />
                                 </td>
                                 <td className="py-3 text-right">
                                   {p.status === 'Successful' || p.status === 'Refunded' ? (
@@ -2212,36 +2333,36 @@ export function BuilderDashboard() {
                   transition={{ duration: 0.26, ease: BB_EASE }}
                   className="grid grid-cols-1 lg:grid-cols-12 gap-6"
                 >
-                  <div className="lg:col-span-7 p-6 rounded-2xl bb-glass-dark space-y-4">
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  <div className="lg:col-span-7 p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Site Disputes Requiring Oversight ({scopedDisputes.length})
                     </h3>
                     {scopedDisputes.length === 0 ? (
-                      <p className="text-sm text-zinc-500">No disputes filed on your projects.</p>
+                      <p className="text-sm text-[#737373] dark:text-zinc-400">No disputes filed on your projects.</p>
                     ) : (
                       <div className="space-y-4">
                         {scopedDisputes.map((d) => (
                           <div
                             key={d.id}
-                            className="p-4 rounded-xl bg-zinc-50 dark:bg-[#07070B] border border-zinc-200 dark:border-white/[0.08] space-y-2.5"
+                            className="p-4 rounded-lg bb-dash-surface-subtle space-y-2.5"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div>
-                                <div className="font-semibold text-zinc-900 dark:text-white">{d.title}</div>
-                                <div className="text-xs text-zinc-500">
+                                <div className="font-semibold text-[#171717] dark:text-white">{d.title}</div>
+                                <div className="text-xs text-[#737373] dark:text-zinc-400 bb-dash-kpi">
                                   {d.projectName} · {d.category} · ₹
                                   {d.disputedAmountInr.toLocaleString('en-IN')}
                                 </div>
                               </div>
-                              <StatusText status={d.status} />
+                              <StatusText status={d.status} theme={theme} />
                             </div>
-                            <p className="text-xs text-zinc-400">{d.description}</p>
+                            <p className="text-xs text-[#525252] dark:text-zinc-300">{d.description}</p>
                             {d.agnesSummary && (
-                              <div className="p-3 rounded-lg bg-zinc-100 dark:bg-[#16161E] border border-zinc-200 dark:border-white/10 text-xs space-y-1">
-                                <div className="font-semibold text-red-400">Agnes Neutral Summary</div>
-                                <p className="text-zinc-700 dark:text-zinc-300">{d.agnesSummary}</p>
+                              <div className="p-3 rounded-lg bg-white dark:bg-[#16161E] border border-[#E7E5E4] dark:border-white/10 text-xs space-y-1">
+                                <div className="font-semibold text-[#EA580C] dark:text-red-400">Agnes Neutral Summary</div>
+                                <p className="text-[#525252] dark:text-zinc-300">{d.agnesSummary}</p>
                                 {d.agnesRecommendation && (
-                                  <p className="text-zinc-400">
+                                  <p className="text-[#737373] dark:text-zinc-400">
                                     Recommendation: {d.agnesRecommendation}
                                   </p>
                                 )}
@@ -2259,7 +2380,7 @@ export function BuilderDashboard() {
                                 <button
                                   type="button"
                                   onClick={() => handleMediateOrResolveDispute(d, 'resolve')}
-                                  className="px-3 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-700 dark:text-emerald-300 text-xs font-medium cursor-pointer"
+                                  className="px-3 py-1.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600/25 text-[#15803D] dark:text-emerald-300 text-xs font-medium cursor-pointer transition-colors"
                                 >
                                   Confirm Human Resolution
                                 </button>
@@ -2271,20 +2392,20 @@ export function BuilderDashboard() {
                     )}
                   </div>
 
-                  <div className="lg:col-span-5 space-y-6">
-                    <div className="p-6 rounded-2xl bb-glass-dark space-y-3">
+                  <div className="lg:col-span-5 space-y-5">
+                    <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-3">
                       <div className="flex items-center justify-between">
-                        <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">Agnes Cases</h3>
+                        <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">Agnes Cases</h3>
                         <button
                           type="button"
                           onClick={() => setAgnesOpen(true)}
-                          className="text-xs text-red-400 hover:text-red-300 font-medium cursor-pointer"
+                          className="text-xs text-[#EA580C] hover:text-[#C2410C] dark:text-red-400 dark:hover:text-red-300 font-medium cursor-pointer"
                         >
                           Run New Audit
                         </button>
                       </div>
                       {agnesCases.length === 0 ? (
-                        <p className="text-xs text-zinc-500">
+                        <p className="text-xs text-[#737373] dark:text-zinc-400">
                           Run Agnes Moderation Audit or Vision to log review cases here.
                         </p>
                       ) : (
@@ -2292,36 +2413,36 @@ export function BuilderDashboard() {
                           {agnesCases.slice(0, 6).map((c) => (
                             <div
                               key={c.id}
-                              className="p-3.5 rounded-lg bg-zinc-50 dark:bg-[#07070B] border border-zinc-200/80 dark:border-white/[0.06] space-y-1"
+                              className="p-3.5 rounded-lg bb-dash-surface-subtle space-y-1"
                             >
                               <div className="flex items-center justify-between">
-                                <span className="text-xs font-semibold text-zinc-900 dark:text-white">
+                                <span className="text-xs font-semibold text-[#171717] dark:text-white">
                                   {c.category}
                                 </span>
-                                <StatusText status={c.riskLevel} />
+                                <StatusText status={c.riskLevel} theme={theme} />
                               </div>
-                              <p className="text-xs text-zinc-400">{c.summary}</p>
+                              <p className="text-xs text-[#737373] dark:text-zinc-400">{c.summary}</p>
                             </div>
                           ))}
                         </div>
                       )}
                     </div>
 
-                    <div className="p-6 rounded-2xl bb-glass-dark space-y-3">
-                      <h3 className="font-display text-sm font-bold text-zinc-900 dark:text-white">
+                    <div className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-3">
+                      <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                         Append-Only Agnes Audit Log
                       </h3>
                       {agnesLogs.length === 0 ? (
-                        <p className="text-xs text-zinc-500">No Agnes audit events logged yet.</p>
+                        <p className="text-xs text-[#737373] dark:text-zinc-400">No Agnes audit events logged yet.</p>
                       ) : (
                         <div className="space-y-2">
                           {agnesLogs.slice(0, 6).map((l) => (
                             <div
                               key={l.id}
-                              className="text-xs p-2.5 rounded bg-zinc-50 dark:bg-[#0B0B0F] border border-zinc-200/80 dark:border-white/[0.05]"
+                              className="text-xs p-2.5 rounded-lg bb-dash-surface-subtle"
                             >
-                              <div className="font-mono text-zinc-700 dark:text-zinc-300">{l.actionType}</div>
-                              <div className="text-zinc-500 mt-0.5">{l.summary}</div>
+                              <div className="font-mono text-[#171717] dark:text-zinc-200">{l.actionType}</div>
+                              <div className="text-[#737373] dark:text-zinc-400 mt-0.5">{l.summary}</div>
                             </div>
                           ))}
                         </div>
@@ -2339,13 +2460,13 @@ export function BuilderDashboard() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -8 }}
                   transition={{ duration: 0.26, ease: BB_EASE }}
-                  className="grid grid-cols-1 lg:grid-cols-12 gap-6"
+                  className="grid grid-cols-1 lg:grid-cols-12 gap-5"
                 >
                   <form
                     onSubmit={handleSendMessage}
-                    className="lg:col-span-5 p-6 rounded-2xl bb-glass-dark space-y-4 h-fit"
+                    className="lg:col-span-5 p-5 sm:p-6 rounded-xl bb-dash-card space-y-4 h-fit"
                   >
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Message Site Contractor
                     </h3>
                     <select
@@ -2390,24 +2511,24 @@ export function BuilderDashboard() {
                     </button>
                   </form>
 
-                  <div className="lg:col-span-7 p-6 rounded-2xl bb-glass-dark space-y-4">
-                    <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">
+                  <div className="lg:col-span-7 p-5 sm:p-6 rounded-xl bb-dash-card space-y-4">
+                    <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
                       Communication Thread
                     </h3>
                     {messages.length === 0 ? (
-                      <p className="text-sm text-zinc-400">No messages exchanged yet.</p>
+                      <p className="text-sm text-[#737373] dark:text-zinc-400">No messages exchanged yet.</p>
                     ) : (
                       <div className="space-y-3">
                         {messages.map((m) => (
                           <div
                             key={m.id}
-                            className="p-4 rounded-xl bg-zinc-100/80 dark:bg-black/30 border border-zinc-200 dark:border-white/[0.08] space-y-1"
+                            className="p-4 rounded-lg bb-dash-surface-subtle space-y-1"
                           >
-                            <div className="text-xs text-zinc-400">
-                              <strong className="text-zinc-900 dark:text-white">{m.senderName}</strong> ({m.senderRole})
+                            <div className="text-xs text-[#737373] dark:text-zinc-400">
+                              <strong className="text-[#171717] dark:text-white">{m.senderName}</strong> ({m.senderRole})
                               → {m.recipientName}
                             </div>
-                            <p className="text-sm text-zinc-800 dark:text-zinc-200">{m.body}</p>
+                            <p className="text-sm text-[#171717] dark:text-zinc-200">{m.body}</p>
                           </div>
                         ))}
                       </div>

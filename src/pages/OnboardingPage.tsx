@@ -27,7 +27,7 @@ import {
 type OnboardingPersonaChoice = 'skilled_worker' | 'dihadi_worker' | 'contractor' | 'builder';
 
 export function OnboardingPage() {
-  const { firebaseUser, logout, refreshAccount, configStatus } = useAuth();
+  const { firebaseUser, logout, refreshAccount, configStatus, authError } = useAuth();
   const { isDark } = useTheme();
   const hoverCtx = useAgnesHoverContext();
   const [personaChoice, setPersonaChoice] = useState<OnboardingPersonaChoice>('skilled_worker');
@@ -303,7 +303,7 @@ export function OnboardingPage() {
                 </p>
               </div>
 
-              {error && (
+              {(error || authError) && (
                 <div
                   role="alert"
                   className={`p-3.5 rounded-xl text-sm ${
@@ -312,7 +312,7 @@ export function OnboardingPage() {
                       : 'bg-rose-950/60 border border-rose-500/40 text-rose-200'
                   }`}
                 >
-                  {error}
+                  {error || authError}
                 </div>
               )}
 

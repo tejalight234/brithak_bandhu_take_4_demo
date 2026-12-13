@@ -32,16 +32,12 @@ export function OperationalIntelligencePanel({
         })
       }
       onMouseLeave={() => hoverCtx?.clearHoverExplanation('agnes-ops-anomaly-panel')}
-      className={`p-5 rounded-xl border space-y-4 ${
-        isLight
-          ? 'bg-white border-[#E7E5E4]'
-          : 'bb-glass-dark border-white/[0.1]'
-      }`}
+      className="p-5 sm:p-6 rounded-xl bb-dash-card space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Sparkles className="w-4 h-4 text-[#EA580C] dark:text-red-400" />
-          <h3 className={`font-display text-sm font-semibold ${isLight ? 'text-[#171717]' : 'text-white'}`}>
+          <h3 className={`text-sm font-semibold tracking-[-0.01em] ${isLight ? 'text-[#171717]' : 'text-white'}`}>
             Agnes Operational Intelligence &amp; Anomaly Monitor
           </h3>
         </div>

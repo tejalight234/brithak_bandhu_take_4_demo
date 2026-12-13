@@ -96,6 +96,32 @@ export interface CashPaymentTransactionDTO {
     nextRetryAt: string | null;
     lastError: string | null;
   } | null;
+  welfareCheck: CashWelfareCheckStateDTO;
+}
+
+export type CashWelfareCheckStatus = 'PENDING' | 'NOTIFICATION_READY' | 'FLAG_RAISED';
+export type CashWelfareAgnesReviewStatus = 'PENDING' | 'COMPLETED' | 'UNAVAILABLE';
+
+export interface CashWelfareCheckStateDTO {
+  welfareCheckEnabled: boolean;
+  welfareCheckStartedAt: string;
+  welfareCheckDueAt: string;
+  welfareCheckStatus: CashWelfareCheckStatus;
+  notificationDisplayedAt: string | null;
+  demoSimulated: boolean;
+  demoSimulatedAt: string | null;
+  isTwoHoursElapsed: boolean;
+  isNotificationReady: boolean;
+  remainingSeconds: number;
+  flagRaised: boolean;
+  flagRaisedAt: string | null;
+  flagStatus: 'PAYMENT_CONCERN_RAISED' | null;
+  flagId: string | null;
+  flagSource: 'TWO_HOUR_WELFARE_CHECK' | null;
+  agnesReviewStatus: CashWelfareAgnesReviewStatus | null;
+  agnesSummary: string | null;
+  agnesRecommendation: string | null;
+  requiresHumanReview: boolean;
 }
 
 export interface CashPaymentAuditLogDTO {
@@ -113,6 +139,7 @@ export interface CashPaymentAuditLogDTO {
 export const WORKER_CASH_OTP_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const WORKER_CASH_OTP_MAX_ATTEMPTS = 5;
 export const PAYER_REVERSAL_WINDOW_MS = 2 * 60 * 60 * 1000; // Exact 2-hour decision/reversal window
+export const WELFARE_CHECK_DELAY_MS = 2 * 60 * 60 * 1000; // Separate exact 2-hour payer welfare-check delay
 const CASH_OTP_RATE_WINDOW_MS = 10 * 60 * 1000; // 10 minutes
 const CASH_OTP_MAX_VERIFY_ATTEMPTS_PER_WINDOW = 10;
 const SMS_RETRY_BASE_MS = 5 * 60 * 1000; // 5 minutes exponential backoff
@@ -242,6 +269,22 @@ interface JoinedTransactionRow {
   notif_max_retries: number | null;
   notif_next_retry_at: string | null;
   notif_last_error: string | null;
+  welfare_check_enabled: number | null;
+  welfare_check_started_at: string | null;
+  welfare_check_due_at: string | null;
+  welfare_check_status: CashWelfareCheckStatus | null;
+  welfare_notification_displayed_at: string | null;
+  welfare_demo_simulated: number | null;
+  welfare_demo_simulated_at: string | null;
+  welfare_flag_raised: number | null;
+  welfare_flag_raised_at: string | null;
+  welfare_flag_status: 'PAYMENT_CONCERN_RAISED' | null;
+  welfare_flag_id: string | null;
+  welfare_flag_source: 'TWO_HOUR_WELFARE_CHECK' | null;
+  welfare_flag_agnes_review_status: CashWelfareAgnesReviewStatus | null;
+  welfare_flag_agnes_summary: string | null;
+  welfare_flag_agnes_recommendation: string | null;
+  welfare_flag_requires_human_review: number | null;
 }
 
 const SELECT_JOINED_TX_SQL = `
@@ -292,7 +335,23 @@ const SELECT_JOINED_TX_SQL = `
     n.retry_count AS notif_retry_count,
     n.max_retries AS notif_max_retries,
     n.next_retry_at AS notif_next_retry_at,
-    n.last_error AS notif_last_error
+    n.last_error AS notif_last_error,
+    t.welfare_check_enabled,
+    t.welfare_check_started_at,
+    t.welfare_check_due_at,
+    t.welfare_check_status,
+    t.welfare_notification_displayed_at,
+    t.welfare_demo_simulated,
+    t.welfare_demo_simulated_at,
+    t.welfare_flag_raised,
+    t.welfare_flag_raised_at,
+    t.welfare_flag_status,
+    t.welfare_flag_id,
+    t.welfare_flag_source,
+    t.welfare_flag_agnes_review_status,
+    t.welfare_flag_agnes_summary,
+    t.welfare_flag_agnes_recommendation,
+    t.welfare_flag_requires_human_review
   FROM cash_payment_transactions t
   LEFT JOIN cash_payment_notifications n ON n.transaction_id = t.id
   LEFT JOIN cash_payment_disputes d ON d.transaction_id = t.id
@@ -309,6 +368,26 @@ function mapJoinedRow(row: JoinedTransactionRow, nowMs: number = Date.now()): Ca
       : 0;
   const canReverse =
     row.status === 'PAYER_CONFIRMED_REVERSIBLE' && reversalRemainingSeconds > 0;
+
+  // Separate two-hour payer welfare-check timing (strictly independent of payment status)
+  const welfareStartedAt = row.welfare_check_started_at || row.initiated_at || row.created_at;
+  const parsedStartedMs = Date.parse(welfareStartedAt);
+  const welfareDueAt =
+    row.welfare_check_due_at ||
+    new Date((Number.isNaN(parsedStartedMs) ? nowMs : parsedStartedMs) + WELFARE_CHECK_DELAY_MS).toISOString();
+  const parsedDueMs = Date.parse(welfareDueAt);
+  const welfareRemainingSeconds = Number.isNaN(parsedDueMs)
+    ? 0
+    : Math.max(0, Math.floor((parsedDueMs - nowMs) / 1000));
+  const isTwoHoursElapsed = !Number.isNaN(parsedDueMs) && nowMs >= parsedDueMs;
+  const demoSimulated = Boolean(row.welfare_demo_simulated);
+  const flagRaised = Boolean(row.welfare_flag_raised);
+  const isNotificationReady = flagRaised || demoSimulated || isTwoHoursElapsed;
+  const computedWelfareStatus: CashWelfareCheckStatus = flagRaised
+    ? 'FLAG_RAISED'
+    : isNotificationReady
+      ? 'NOTIFICATION_READY'
+      : 'PENDING';
 
   return {
     id: row.id,
@@ -362,6 +441,27 @@ function mapJoinedRow(row: JoinedTransactionRow, nowMs: number = Date.now()): Ca
           lastError: row.notif_last_error,
         }
       : null,
+    welfareCheck: {
+      welfareCheckEnabled: row.welfare_check_enabled === null ? true : Boolean(row.welfare_check_enabled),
+      welfareCheckStartedAt: welfareStartedAt,
+      welfareCheckDueAt: welfareDueAt,
+      welfareCheckStatus: computedWelfareStatus,
+      notificationDisplayedAt: row.welfare_notification_displayed_at || null,
+      demoSimulated,
+      demoSimulatedAt: row.welfare_demo_simulated_at || null,
+      isTwoHoursElapsed,
+      isNotificationReady,
+      remainingSeconds: isNotificationReady ? 0 : welfareRemainingSeconds,
+      flagRaised,
+      flagRaisedAt: row.welfare_flag_raised_at || null,
+      flagStatus: flagRaised ? row.welfare_flag_status || 'PAYMENT_CONCERN_RAISED' : null,
+      flagId: row.welfare_flag_id || null,
+      flagSource: flagRaised ? row.welfare_flag_source || 'TWO_HOUR_WELFARE_CHECK' : null,
+      agnesReviewStatus: row.welfare_flag_agnes_review_status || null,
+      agnesSummary: row.welfare_flag_agnes_summary || null,
+      agnesRecommendation: row.welfare_flag_agnes_recommendation || null,
+      requiresHumanReview: Boolean(row.welfare_flag_requires_human_review),
+    },
   };
 }
 
@@ -636,6 +736,7 @@ export function createPendingCashPaymentRequest(params: CreatePendingCashRequest
     const txRef = makeTransactionReference(nowMs);
     const roundedAmount = Math.round(params.amountInr * 100) / 100;
     const deadlineIso = new Date(nowMs + 24 * 3_600_000).toISOString();
+    const welfareDueIso = new Date(nowMs + WELFARE_CHECK_DELAY_MS).toISOString();
 
     db.prepare(
       `INSERT INTO cash_payment_transactions (
@@ -644,8 +745,9 @@ export function createPendingCashPaymentRequest(params: CreatePendingCashRequest
         worker_id, worker_name, worker_phone_e164,
         site_id, site_name, amount_inr, payment_method, status, otp_id,
         initiated_at, scheduled_confirmation_at, response_deadline_at,
+        welfare_check_enabled, welfare_check_started_at, welfare_check_due_at, welfare_check_status,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CASH', 'PENDING_CASH_HANDOVER', NULL, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CASH', 'PENDING_CASH_HANDOVER', NULL, ?, ?, ?, 1, ?, ?, 'PENDING', ?, ?)`,
     ).run(
       txId,
       txRef,
@@ -663,6 +765,8 @@ export function createPendingCashPaymentRequest(params: CreatePendingCashRequest
       nowIso,
       nowIso,
       deadlineIso,
+      nowIso,
+      welfareDueIso,
       nowIso,
       nowIso,
     );
@@ -2201,6 +2305,7 @@ export function initiateCashPaymentStage1(params: InitiateCashPaymentParams):
     const txRef = makeTransactionReference(nowMs);
     const notifId = makeId('cnot');
     const roundedAmount = Math.round(params.amountInr * 100) / 100;
+    const welfareDueIso = new Date(nowMs + WELFARE_CHECK_DELAY_MS).toISOString();
 
     db.prepare(
       `INSERT INTO cash_payment_transactions (
@@ -2209,8 +2314,9 @@ export function initiateCashPaymentStage1(params: InitiateCashPaymentParams):
         worker_id, worker_name, worker_phone_e164,
         site_id, site_name, amount_inr, payment_method, status, otp_id,
         initiated_at, scheduled_confirmation_at, response_deadline_at,
+        welfare_check_enabled, welfare_check_started_at, welfare_check_due_at, welfare_check_status,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CASH', 'AWAITING_WORKER_CONFIRMATION', ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'CASH', 'AWAITING_WORKER_CONFIRMATION', ?, ?, ?, ?, 1, ?, ?, 'PENDING', ?, ?)`,
     ).run(
       txId,
       txRef,
@@ -2229,6 +2335,8 @@ export function initiateCashPaymentStage1(params: InitiateCashPaymentParams):
       nowIso,
       scheduledIso,
       deadlineIso,
+      nowIso,
+      welfareDueIso,
       nowIso,
       nowIso,
     );
@@ -3078,6 +3186,539 @@ export function adminUpdateCashDisputeStatus(params: {
     });
     db.exec('COMMIT');
     return { ok: true, disputeId: row.id, status: params.status };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// PAYER-SIDE TWO-HOUR CASH PAYMENT WELFARE CHECK (SEPARATE FROM 6-DIGIT CODE)
+// Never alters payment status, original payment timestamp, payment reference,
+// wage amount, or worker-side flow. Never sends real SMS.
+// ---------------------------------------------------------------------------
+
+export function simulateCashWelfareCheckTwoHours(params: {
+  transactionId: string;
+  payerId: string;
+  payerRole?: CashPaymentPayerRole;
+  isDemo: boolean;
+  nowMs?: number;
+}):
+  | { ok: true; message: string; transaction: CashPaymentTransactionDTO }
+  | { ok: false; statusCode: number; codeError: string; error: string } {
+  if (!params.isDemo) {
+    return {
+      ok: false,
+      statusCode: 403,
+      codeError: 'DEMO_MODE_REQUIRED',
+      error: 'Demo two-hour timer simulation is only available in demo mode.',
+    };
+  }
+
+  const db = getCashPaymentDb();
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(params.transactionId) as JoinedTransactionRow | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 404,
+        codeError: 'TRANSACTION_NOT_FOUND',
+        error: 'Cash payment transaction was not found.',
+      };
+    }
+
+    if (row.builder_id !== params.payerId) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'ACCESS_DENIED',
+        error: 'Only the Builder or Contractor who initiated this cash payment may manage its welfare check.',
+      };
+    }
+
+    if (!row.is_demo) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'DEMO_ISOLATION_MISMATCH',
+        error: 'Demo timer simulation cannot be executed on a non-demo transaction.',
+      };
+    }
+
+    // Strictly preserve original initiated_at, created_at, transaction_reference, amount_inr, and status.
+    // Never automatically raise a flag or mark payment completed.
+    if (!row.welfare_demo_simulated) {
+      const nextWelfareStatus: CashWelfareCheckStatus = row.welfare_flag_raised
+        ? 'FLAG_RAISED'
+        : 'NOTIFICATION_READY';
+      db.prepare(
+        `UPDATE cash_payment_transactions
+         SET welfare_demo_simulated = 1,
+             welfare_demo_simulated_at = ?,
+             welfare_check_status = ?,
+             welfare_notification_displayed_at = COALESCE(welfare_notification_displayed_at, ?),
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(nowIso, nextWelfareStatus, nowIso, nowIso, row.id);
+
+      appendAuditLog({
+        transactionId: row.id,
+        workerId: row.worker_id,
+        builderId: row.builder_id,
+        actorUid: params.payerId,
+        actorRole: params.payerRole || row.payer_role || 'builder',
+        eventType: 'WELFARE_CHECK_DEMO_SIMULATED_2H',
+        details: {
+          transactionReference: row.transaction_reference,
+          originalInitiatedAt: row.initiated_at,
+          demoSimulatedAt: nowIso,
+          paymentStatusUnchanged: row.status,
+          realSmsSent: false,
+        },
+        nowIso,
+      });
+    }
+
+    const updated = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(row.id) as unknown as JoinedTransactionRow;
+    db.exec('COMMIT');
+
+    return {
+      ok: true,
+      message: 'Demo timer advanced by 2 hours. Simulated welfare-check SMS is now visible (no actual SMS sent).',
+      transaction: mapJoinedRow(updated, nowMs),
+    };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export function markCashWelfareNotificationDisplayed(params: {
+  transactionId: string;
+  payerId: string;
+  isDemo?: boolean;
+  nowMs?: number;
+}):
+  | { ok: true; transaction: CashPaymentTransactionDTO }
+  | { ok: false; statusCode: number; codeError: string; error: string } {
+  const db = getCashPaymentDb();
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(params.transactionId) as JoinedTransactionRow | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 404,
+        codeError: 'TRANSACTION_NOT_FOUND',
+        error: 'Cash payment transaction was not found.',
+      };
+    }
+
+    if (row.builder_id !== params.payerId) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'ACCESS_DENIED',
+        error: 'Unauthorized payer access to cash payment welfare check.',
+      };
+    }
+
+    if (typeof params.isDemo === 'boolean' && Boolean(row.is_demo) !== params.isDemo) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'DEMO_ISOLATION_MISMATCH',
+        error: 'Demo and production cash transactions are isolated.',
+      };
+    }
+
+    const mapped = mapJoinedRow(row, nowMs);
+    if (mapped.welfareCheck.isNotificationReady && !row.welfare_notification_displayed_at) {
+      const nextStatus: CashWelfareCheckStatus = row.welfare_flag_raised
+        ? 'FLAG_RAISED'
+        : 'NOTIFICATION_READY';
+      db.prepare(
+        `UPDATE cash_payment_transactions
+         SET welfare_notification_displayed_at = ?,
+             welfare_check_status = ?,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(nowIso, nextStatus, nowIso, row.id);
+    }
+
+    const updated = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(row.id) as unknown as JoinedTransactionRow;
+    db.exec('COMMIT');
+
+    return { ok: true, transaction: mapJoinedRow(updated, nowMs) };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+export interface RaisedWelfareFlagPayload {
+  flagId: string;
+  paymentId: string;
+  paymentReference: string;
+  workerId: string;
+  workerName: string;
+  payerId: string;
+  payerName: string;
+  payerRole: CashPaymentPayerRole;
+  siteId: string;
+  siteName: string;
+  amountInr: number;
+  originalPaymentTimestamp: string;
+  flagCreatedAt: string;
+  flagSource: 'TWO_HOUR_WELFARE_CHECK';
+  flagStatus: 'PAYMENT_CONCERN_RAISED';
+  requiresHumanReview: true;
+  demoSimulated: boolean;
+}
+
+/**
+ * Idempotent payer-side action to raise a welfare-check payment concern/flag after 2 hours
+ * (or after demo simulation). Never duplicates flags, never modifies payment status,
+ * original timestamp, payment reference, or wage amount.
+ */
+export function raiseCashWelfarePaymentFlag(params: {
+  transactionId: string;
+  payerId: string;
+  payerRole?: CashPaymentPayerRole;
+  isDemo?: boolean;
+  nowMs?: number;
+}):
+  | {
+      ok: true;
+      idempotentReplay: boolean;
+      message: string;
+      flag: RaisedWelfareFlagPayload;
+      transaction: CashPaymentTransactionDTO;
+    }
+  | { ok: false; statusCode: number; codeError: string; error: string } {
+  const db = getCashPaymentDb();
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const row = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(params.transactionId) as JoinedTransactionRow | undefined;
+
+    if (!row) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 404,
+        codeError: 'TRANSACTION_NOT_FOUND',
+        error: 'Cash payment transaction was not found.',
+      };
+    }
+
+    if (row.builder_id !== params.payerId) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'ACCESS_DENIED',
+        error: 'Only the authorised Builder or Contractor managing this cash payment may raise a flag.',
+      };
+    }
+
+    if (typeof params.isDemo === 'boolean' && Boolean(row.is_demo) !== params.isDemo) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 403,
+        codeError: 'DEMO_ISOLATION_MISMATCH',
+        error: 'Demo and production cash transactions are strictly isolated.',
+      };
+    }
+
+    const currentMapped = mapJoinedRow(row, nowMs);
+
+    // Idempotent replay: repeated clicks MUST NOT create duplicate flags or audit entries
+    if (row.welfare_flag_raised && row.welfare_flag_id) {
+      db.exec('COMMIT');
+      return {
+        ok: true,
+        idempotentReplay: true,
+        message: 'Payment concern successfully recorded. Agnes AI review has been requested.',
+        flag: {
+          flagId: row.welfare_flag_id,
+          paymentId: row.id,
+          paymentReference: row.transaction_reference,
+          workerId: row.worker_id,
+          workerName: row.worker_name,
+          payerId: row.builder_id,
+          payerName: row.builder_name,
+          payerRole: row.payer_role === 'contractor' ? 'contractor' : 'builder',
+          siteId: row.site_id,
+          siteName: row.site_name,
+          amountInr: Number(row.amount_inr),
+          originalPaymentTimestamp: row.initiated_at,
+          flagCreatedAt: row.welfare_flag_raised_at || nowIso,
+          flagSource: 'TWO_HOUR_WELFARE_CHECK',
+          flagStatus: 'PAYMENT_CONCERN_RAISED',
+          requiresHumanReview: true,
+          demoSimulated: Boolean(row.welfare_demo_simulated),
+        },
+        transaction: currentMapped,
+      };
+    }
+
+    if (!currentMapped.welfareCheck.isNotificationReady) {
+      db.exec('ROLLBACK');
+      return {
+        ok: false,
+        statusCode: 409,
+        codeError: 'WELFARE_CHECK_NOT_DUE',
+        error:
+          'The two-hour payment welfare check window has not elapsed yet for this cash payment.',
+      };
+    }
+
+    const flagId = `wflag_${row.id}`;
+    const actorRole: CashPaymentPayerRole = params.payerRole || row.payer_role || 'builder';
+
+    // Persist flag metadata ONLY; strictly preserve payment status, initiated_at, reference, and amount
+    const upd = db
+      .prepare(
+        `UPDATE cash_payment_transactions
+         SET welfare_check_status = 'FLAG_RAISED',
+             welfare_notification_displayed_at = COALESCE(welfare_notification_displayed_at, ?),
+             welfare_flag_raised = 1,
+             welfare_flag_raised_at = ?,
+             welfare_flag_status = 'PAYMENT_CONCERN_RAISED',
+             welfare_flag_id = ?,
+             welfare_flag_source = 'TWO_HOUR_WELFARE_CHECK',
+             welfare_flag_agnes_review_status = 'PENDING',
+             welfare_flag_requires_human_review = 1,
+             updated_at = ?
+         WHERE id = ? AND welfare_flag_raised = 0`,
+      )
+      .run(nowIso, nowIso, flagId, nowIso, row.id);
+
+    if (upd.changes !== 1) {
+      const racedRow = db
+        .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+        .get(row.id) as unknown as JoinedTransactionRow;
+      db.exec('COMMIT');
+      return {
+        ok: true,
+        idempotentReplay: true,
+        message: 'Payment concern successfully recorded. Agnes AI review has been requested.',
+        flag: {
+          flagId: racedRow.welfare_flag_id || flagId,
+          paymentId: racedRow.id,
+          paymentReference: racedRow.transaction_reference,
+          workerId: racedRow.worker_id,
+          workerName: racedRow.worker_name,
+          payerId: racedRow.builder_id,
+          payerName: racedRow.builder_name,
+          payerRole: racedRow.payer_role === 'contractor' ? 'contractor' : 'builder',
+          siteId: racedRow.site_id,
+          siteName: racedRow.site_name,
+          amountInr: Number(racedRow.amount_inr),
+          originalPaymentTimestamp: racedRow.initiated_at,
+          flagCreatedAt: racedRow.welfare_flag_raised_at || nowIso,
+          flagSource: 'TWO_HOUR_WELFARE_CHECK',
+          flagStatus: 'PAYMENT_CONCERN_RAISED',
+          requiresHumanReview: true,
+          demoSimulated: Boolean(racedRow.welfare_demo_simulated),
+        },
+        transaction: mapJoinedRow(racedRow, nowMs),
+      };
+    }
+
+    appendAuditLog({
+      transactionId: row.id,
+      workerId: row.worker_id,
+      builderId: row.builder_id,
+      actorUid: params.payerId,
+      actorRole,
+      eventType: 'WELFARE_CHECK_PAYMENT_FLAG_RAISED',
+      details: {
+        flagId,
+        paymentId: row.id,
+        paymentReference: row.transaction_reference,
+        workerId: row.worker_id,
+        workerName: row.worker_name,
+        payerId: row.builder_id,
+        payerRole: actorRole,
+        siteId: row.site_id,
+        siteName: row.site_name,
+        amountInr: Number(row.amount_inr),
+        originalPaymentTimestamp: row.initiated_at,
+        flagCreatedAt: nowIso,
+        flagSource: 'TWO_HOUR_WELFARE_CHECK',
+        flagStatus: 'PAYMENT_CONCERN_RAISED',
+        requiresHumanReview: true,
+        demoSimulated: Boolean(row.welfare_demo_simulated),
+        paymentStatusUnchanged: row.status,
+      },
+      nowIso,
+    });
+
+    const updated = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(row.id) as unknown as JoinedTransactionRow;
+    db.exec('COMMIT');
+
+    return {
+      ok: true,
+      idempotentReplay: false,
+      message: 'Payment concern successfully recorded. Agnes AI review has been requested.',
+      flag: {
+        flagId,
+        paymentId: row.id,
+        paymentReference: row.transaction_reference,
+        workerId: row.worker_id,
+        workerName: row.worker_name,
+        payerId: row.builder_id,
+        payerName: row.builder_name,
+        payerRole: actorRole,
+        siteId: row.site_id,
+        siteName: row.site_name,
+        amountInr: Number(row.amount_inr),
+        originalPaymentTimestamp: row.initiated_at,
+        flagCreatedAt: nowIso,
+        flagSource: 'TWO_HOUR_WELFARE_CHECK',
+        flagStatus: 'PAYMENT_CONCERN_RAISED',
+        requiresHumanReview: true,
+        demoSimulated: Boolean(row.welfare_demo_simulated),
+      },
+      transaction: mapJoinedRow(updated, nowMs),
+    };
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK');
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+/**
+ * Attaches Agnes AI's neutral advisory review (or pending/unavailable state) to a raised welfare flag.
+ * Strictly never changes payment status, amounts, or timestamps, and always preserves requiresHumanReview = 1.
+ */
+export function attachAgnesReviewToWelfareFlag(params: {
+  transactionId: string;
+  reviewStatus: CashWelfareAgnesReviewStatus;
+  summary?: string | null;
+  recommendation?: string | null;
+  nowMs?: number;
+}): CashPaymentTransactionDTO | null {
+  const db = getCashPaymentDb();
+  const nowMs = params.nowMs ?? Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db
+      .prepare(
+        `SELECT id, transaction_reference, worker_id, builder_id, welfare_flag_id
+         FROM cash_payment_transactions
+         WHERE id = ? AND welfare_flag_raised = 1`,
+      )
+      .get(params.transactionId) as
+      | {
+          id: string;
+          transaction_reference: string;
+          worker_id: string;
+          builder_id: string;
+          welfare_flag_id: string | null;
+        }
+      | undefined;
+
+    if (!existing) {
+      db.exec('ROLLBACK');
+      return null;
+    }
+
+    const cleanSummary =
+      typeof params.summary === 'string' && params.summary.trim()
+        ? params.summary.trim().slice(0, 1500)
+        : null;
+    const cleanRecommendation =
+      typeof params.recommendation === 'string' && params.recommendation.trim()
+        ? params.recommendation.trim().slice(0, 1000)
+        : null;
+
+    db.prepare(
+      `UPDATE cash_payment_transactions
+       SET welfare_flag_agnes_review_status = ?,
+           welfare_flag_agnes_summary = COALESCE(?, welfare_flag_agnes_summary),
+           welfare_flag_agnes_recommendation = COALESCE(?, welfare_flag_agnes_recommendation),
+           welfare_flag_requires_human_review = 1,
+           updated_at = ?
+       WHERE id = ? AND welfare_flag_raised = 1`,
+    ).run(params.reviewStatus, cleanSummary, cleanRecommendation, nowIso, existing.id);
+
+    appendAuditLog({
+      transactionId: existing.id,
+      workerId: existing.worker_id,
+      builderId: existing.builder_id,
+      actorUid: 'agnes_ai_reviewer',
+      actorRole: 'agnes',
+      eventType:
+        params.reviewStatus === 'COMPLETED'
+          ? 'WELFARE_CHECK_AGNES_REVIEW_COMPLETED'
+          : 'WELFARE_CHECK_AGNES_REVIEW_PENDING',
+      details: {
+        flagId: existing.welfare_flag_id,
+        transactionReference: existing.transaction_reference,
+        reviewStatus: params.reviewStatus,
+        requiresHumanReview: true,
+      },
+      nowIso,
+    });
+
+    const updated = db
+      .prepare(`${SELECT_JOINED_TX_SQL} WHERE t.id = ?`)
+      .get(existing.id) as unknown as JoinedTransactionRow;
+    db.exec('COMMIT');
+
+    return mapJoinedRow(updated, nowMs);
   } catch (err) {
     try {
       db.exec('ROLLBACK');

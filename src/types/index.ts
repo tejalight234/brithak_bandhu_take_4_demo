@@ -361,6 +361,9 @@ export interface SystemConfigStatus {
   demoPhoneAuthEnabled?: boolean;
   cashConfirmationDelayMinutes?: number;
   devMockVerificationEnabled: boolean;
+  firebaseProjectId?: string | null;
+  firestoreDatabaseId?: string;
+  firebaseConfigSource?: 'env' | 'firebase-applet-config.json' | 'missing';
   environment: string;
 }
 
@@ -426,6 +429,64 @@ export interface CashPaymentNotificationDto {
   lastError: string | null;
 }
 
+export type CashWelfareCheckStatus = 'PENDING' | 'NOTIFICATION_READY' | 'FLAG_RAISED';
+export type CashWelfareAgnesReviewStatus = 'PENDING' | 'COMPLETED' | 'UNAVAILABLE';
+
+export interface CashWelfareCheckStateDto {
+  welfareCheckEnabled: boolean;
+  welfareCheckStartedAt: string;
+  welfareCheckDueAt: string;
+  welfareCheckStatus: CashWelfareCheckStatus;
+  notificationDisplayedAt: string | null;
+  demoSimulated: boolean;
+  demoSimulatedAt: string | null;
+  isTwoHoursElapsed: boolean;
+  isNotificationReady: boolean;
+  remainingSeconds: number;
+  flagRaised: boolean;
+  flagRaisedAt: string | null;
+  flagStatus: 'PAYMENT_CONCERN_RAISED' | null;
+  flagId: string | null;
+  flagSource: 'TWO_HOUR_WELFARE_CHECK' | null;
+  agnesReviewStatus: CashWelfareAgnesReviewStatus | null;
+  agnesSummary: string | null;
+  agnesRecommendation: string | null;
+  requiresHumanReview: boolean;
+}
+
+export interface PaymentConcernRecord {
+  id: string;
+  flagId: string;
+  paymentId: string;
+  paymentReference: string;
+  workerId: string;
+  workerName: string;
+  payerId: string;
+  payerName: string;
+  payerRole: CashPaymentPayerRole;
+  siteId: string;
+  siteName: string;
+  amountInr: number;
+  originalPaymentTimestamp: string;
+  welfareCheckEnabled: boolean;
+  welfareCheckStartedAt: string;
+  welfareCheckDueAt: string;
+  welfareCheckStatus: CashWelfareCheckStatus;
+  notificationDisplayedAt?: string;
+  demoSimulated: boolean;
+  flagRaised: boolean;
+  flagRaisedAt: string;
+  flagStatus: 'PAYMENT_CONCERN_RAISED';
+  flagSource: 'TWO_HOUR_WELFARE_CHECK';
+  requiresHumanReview: boolean;
+  agnesReviewStatus: CashWelfareAgnesReviewStatus;
+  agnesSummary?: string;
+  agnesRecommendation?: string;
+  agnesCaseId?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface CashPaymentTransactionDto {
   id: string;
   transactionReference: string;
@@ -465,6 +526,7 @@ export interface CashPaymentTransactionDto {
   createdAt: string;
   updatedAt: string;
   notification: CashPaymentNotificationDto | null;
+  welfareCheck?: CashWelfareCheckStateDto;
 }
 
 export interface CashPaymentAuditLogDto {

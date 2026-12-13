@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { StatusText } from './StatusText';
 import { AgnesMascot } from './agnes';
-import { BB_EASE, DotMatrixSurface } from './ui/MotionPrimitives';
+import { BB_EASE } from './ui/MotionPrimitives';
 import { useTheme } from '../hooks/useTheme';
 import type {
   AgnesCaseRecord,
@@ -98,22 +98,20 @@ export function AttendanceTrendChart({
     totalShifts > 0 ? Math.round((verifiedTotal / totalShifts) * 100) : 0;
 
   return (
-    <DotMatrixSurface
-      theme={theme}
-      accent="emerald"
-      className="p-6 rounded-2xl bb-glass-dark transition-colors hover:border-zinc-300 dark:hover:border-white/[0.17]"
-    >
+    <section className="p-5 sm:p-6 rounded-xl bb-dash-card">
       <div className="flex flex-col justify-between gap-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">{title}</h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">{subtitle}</p>
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
+              {title}
+            </h3>
+            <p className="text-xs text-[#737373] dark:text-zinc-400 mt-0.5">{subtitle}</p>
           </div>
           <div className="text-right">
-            <div className="font-mono text-lg font-bold text-zinc-900 dark:text-white tabular-nums">
+            <div className="bb-dash-kpi text-lg font-semibold text-[#171717] dark:text-white">
               {verificationRate}%
             </div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Verified rate</div>
+            <div className="text-[11px] text-[#737373] dark:text-zinc-400">Verified rate</div>
           </div>
         </div>
 
@@ -205,7 +203,7 @@ export function AttendanceTrendChart({
           </div>
         )}
       </div>
-    </DotMatrixSurface>
+    </section>
   );
 }
 
@@ -241,22 +239,20 @@ export function WorkforceDistributionChart({
   const totalHeadcount = slices.reduce((sum, s) => sum + s.count, 0);
 
   return (
-    <DotMatrixSurface
-      theme={theme}
-      accent="crimson"
-      className="p-6 rounded-2xl bb-glass-dark transition-colors hover:border-zinc-300 dark:hover:border-white/[0.17]"
-    >
+    <section className="p-5 sm:p-6 rounded-xl bb-dash-card">
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">{title}</h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">{subtitle}</p>
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
+              {title}
+            </h3>
+            <p className="text-xs text-[#737373] dark:text-zinc-400 mt-0.5">{subtitle}</p>
           </div>
           <div className="text-right">
-            <div className="font-mono text-lg font-bold text-zinc-900 dark:text-white tabular-nums">
+            <div className="bb-dash-kpi text-lg font-semibold text-[#171717] dark:text-white">
               {totalHeadcount}
             </div>
-            <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Total assigned</div>
+            <div className="text-[11px] text-[#737373] dark:text-zinc-400">Total assigned</div>
           </div>
         </div>
 
@@ -315,7 +311,7 @@ export function WorkforceDistributionChart({
           </div>
         )}
       </div>
-    </DotMatrixSurface>
+    </section>
   );
 }
 
@@ -359,20 +355,18 @@ export function WageExpenditureSummary({
   const strokeOffset = circumference - (stats.settledPct / 100) * circumference;
 
   return (
-    <DotMatrixSurface
-      theme={theme}
-      accent="emerald"
-      className="p-6 rounded-2xl bb-glass-dark transition-colors hover:border-zinc-300 dark:hover:border-white/[0.17]"
-    >
+    <section className="p-5 sm:p-6 rounded-xl bb-dash-card">
       <div className="space-y-5">
         <div className="flex items-start justify-between gap-2">
           <div>
-            <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">{title}</h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-              Verified Razorpay disbursements vs accrued shift payroll
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
+              {title}
+            </h3>
+            <p className="text-xs text-[#737373] dark:text-zinc-400 mt-0.5">
+              Verified disbursements vs accrued shift payroll
             </p>
           </div>
-          <TrendingUp className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <TrendingUp className="w-4 h-4 text-[#15803D] dark:text-emerald-400 shrink-0" />
         </div>
 
         <div className="flex items-center gap-6">
@@ -452,7 +446,7 @@ export function WageExpenditureSummary({
           </div>
         )}
       </div>
-    </DotMatrixSurface>
+    </section>
   );
 }
 
@@ -570,20 +564,18 @@ export function SiteActivityTimeline({
   };
 
   return (
-    <DotMatrixSurface
-      theme={theme}
-      accent="neutral"
-      className="p-6 rounded-2xl bb-glass-dark transition-colors hover:border-zinc-300 dark:hover:border-white/[0.17]"
-    >
+    <section className="p-5 sm:p-6 rounded-xl bb-dash-card">
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <div>
-            <h3 className="font-display text-base font-bold text-zinc-900 dark:text-white">Recent Site Activity</h3>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
+            <h3 className="text-sm font-semibold tracking-[-0.01em] text-[#171717] dark:text-white">
+              Recent Site Activity
+            </h3>
+            <p className="text-xs text-[#737373] dark:text-zinc-400 mt-0.5">
               Live chronological ledger across shifts, work proofs, payouts, and disputes
             </p>
           </div>
-          <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 tabular-nums">
+          <span className="text-xs font-medium text-[#737373] dark:text-zinc-400 tabular-nums">
             {events.length} events
           </span>
         </div>
@@ -636,7 +628,7 @@ export function SiteActivityTimeline({
           </div>
         )}
       </div>
-    </DotMatrixSurface>
+    </section>
   );
 }
 
@@ -789,11 +781,7 @@ export function AgnesContextualPanel({
     : 'idle';
 
   return (
-    <DotMatrixSurface
-      theme={theme}
-      accent="crimson"
-      className="p-6 rounded-xl bg-white dark:bb-glass-dark-crimson border border-[#E7E5E4] dark:border-red-500/30 flex flex-col justify-between gap-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]"
-    >
+    <section className="p-5 sm:p-6 rounded-xl bb-dash-card border-[#FED7AA]/75 dark:border-red-500/25 flex flex-col justify-between gap-5">
       <div className="space-y-4">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -871,7 +859,7 @@ export function AgnesContextualPanel({
           Open Agnes
         </button>
       </div>
-    </DotMatrixSurface>
+    </section>
   );
 }
 

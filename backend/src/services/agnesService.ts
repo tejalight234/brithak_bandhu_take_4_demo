@@ -652,3 +652,129 @@ export async function runAgnesVision(input: AgnesVisionInput) {
     inspectedAt: new Date().toISOString(),
   };
 }
+
+export interface AgnesCashWelfareFlagReviewInput {
+  paymentId: string;
+  paymentReference: string;
+  payerRole: 'builder' | 'contractor';
+  payerName: string;
+  workerId: string;
+  workerName: string;
+  siteId: string;
+  siteName: string;
+  reportedAmountInr: number;
+  agreedDailyWageInr?: number | null;
+  originalPaymentTimestamp: string;
+  flagCreatedAt: string;
+  currentPaymentStatus: string;
+  demoSimulated: boolean;
+  attendanceRecords?: unknown[];
+  signal?: AbortSignal;
+}
+
+export interface AgnesCashWelfareFlagReviewResult {
+  riskLevel: 'Low' | 'Medium' | 'High' | 'Critical';
+  summary: string;
+  inconsistencies: string[];
+  recommendedAction: string;
+  requiresHumanReview: true;
+  reviewedAt: string;
+  model: string;
+  provider: AiProviderId;
+}
+
+const WELFARE_FLAG_REVIEW_SCHEMA: AiJsonSchema = {
+  type: 'OBJECT',
+  properties: {
+    riskLevel: {
+      type: 'STRING',
+      description: 'One of Low, Medium, High, Critical',
+    },
+    summary: {
+      type: 'STRING',
+      description:
+        'Neutral 2-3 sentence factual summary of the payer-raised two-hour cash welfare concern.',
+    },
+    inconsistencies: {
+      type: 'ARRAY',
+      items: { type: 'STRING' },
+      description:
+        'Specific factual inconsistencies or gaps found when comparing reported payment, agreed wage, attendance records, reference, and timestamps.',
+    },
+    recommendedAction: {
+      type: 'STRING',
+      description:
+        'Concrete next investigation step for an authorised human reviewer (never an automated wage or payout ruling).',
+    },
+  },
+  required: ['riskLevel', 'summary', 'inconsistencies', 'recommendedAction'],
+};
+
+/**
+ * Reviews a payer-raised two-hour cash payment welfare-check concern using the existing
+ * official Agnes AI gateway. Strictly read-only advisory analysis:
+ * - Never declares the payment made or unpaid.
+ * - Never changes payment status, deducts wages, or rejects a claim.
+ * - Always marks the case as requiring authorised human review.
+ */
+export async function reviewCashWelfarePaymentFlag(
+  input: AgnesCashWelfareFlagReviewInput,
+): Promise<AgnesCashWelfareFlagReviewResult> {
+  const response = await activeGateway.generate({
+    systemInstruction:
+      'You are Agnes, neutral accountability reviewer for Bhritak Bandhu. A Builder or Contractor raised a TWO_HOUR_WELFARE_CHECK concern for a cash wage payment. Compare the reported payment amount, agreed wage, available attendance records, original payment reference, and timestamps. Identify inconsistencies, summarize the concern neutrally, and recommend further investigation by an authorised human reviewer. STRICT PROHIBITIONS: You MUST NOT declare that the payment was made, MUST NOT declare that the worker was not paid, MUST NOT change payment status, MUST NOT deduct wages, MUST NOT reject any claim, and MUST NOT resolve the financial dispute. Return valid JSON matching the schema.',
+    messages: [
+      {
+        role: 'user',
+        content: `Review this payer-raised two-hour cash payment welfare concern (source: TWO_HOUR_WELFARE_CHECK).
+
+Payment & Flag Context:
+- Payment ID: ${input.paymentId}
+- Payment Reference: ${input.paymentReference}
+- Payer Role: ${input.payerRole} (${input.payerName})
+- Worker: ${input.workerName} (ID: ${input.workerId})
+- Site: ${input.siteName} (ID: ${input.siteId})
+- Reported Cash Amount (INR): ${input.reportedAmountInr}
+- Agreed Daily Wage (INR): ${input.agreedDailyWageInr ?? 'Not provided'}
+- Current Payment Lifecycle Status: ${input.currentPaymentStatus}
+- Original Payment Timestamp: ${input.originalPaymentTimestamp}
+- Flag Created Timestamp: ${input.flagCreatedAt}
+- Demo Two-Hour Timer Simulation Used: ${input.demoSimulated ? 'Yes' : 'No'}
+
+Available Attendance Records:
+${JSON.stringify((input.attendanceRecords || []).slice(0, 15))}`,
+      },
+    ],
+    jsonSchema: WELFARE_FLAG_REVIEW_SCHEMA,
+    signal: input.signal,
+  });
+
+  const parsed = safeJsonParse<{
+    riskLevel?: string;
+    summary?: string;
+    inconsistencies?: string[];
+    recommendedAction?: string;
+  }>(response.text);
+
+  const normalizedRisk = ['Low', 'Medium', 'High', 'Critical'].includes(parsed.riskLevel || '')
+    ? (parsed.riskLevel as 'Low' | 'Medium' | 'High' | 'Critical')
+    : 'High';
+
+  return {
+    riskLevel: normalizedRisk,
+    summary:
+      parsed.summary ||
+      `Payer-side two-hour welfare concern logged for cash payment ${input.paymentReference} (₹${Math.round(input.reportedAmountInr).toLocaleString('en-IN')}) for ${input.workerName} at ${input.siteName}. Escalated for authorised human verification without modifying payment status.`,
+    inconsistencies: Array.isArray(parsed.inconsistencies)
+      ? parsed.inconsistencies.map((item) => String(item)).slice(0, 8)
+      : [],
+    recommendedAction:
+      parsed.recommendedAction ||
+      'An authorised human reviewer should verify the original payment reference, site attendance logs, agreed daily wage rate, and cash handover evidence directly with the payer and worker.',
+    requiresHumanReview: true,
+    reviewedAt: new Date().toISOString(),
+    model: response.model,
+    provider: response.provider,
+  };
+}
+

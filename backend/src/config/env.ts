@@ -33,23 +33,44 @@ export function loadBundledFirebaseConfig(): BundledFirebaseConfig {
   return {};
 }
 
-function resolveFirebaseServerConfig(): { projectId: string; firestoreDatabaseId: string } {
-  const bundled = loadBundledFirebaseConfig();
+export function resolveFirebaseServerConfig(
+  envSource: Record<string, string | undefined> = process.env,
+  bundled: BundledFirebaseConfig = loadBundledFirebaseConfig(),
+): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  source: 'env' | 'firebase-applet-config.json' | 'missing';
+} {
+  const envProjectId =
+    cleanEnvValue(envSource.FIREBASE_PROJECT_ID) ||
+    cleanEnvValue(envSource.VITE_FIREBASE_PROJECT_ID);
+  if (envProjectId) {
+    return {
+      projectId: envProjectId,
+      firestoreDatabaseId:
+        cleanEnvValue(envSource.FIRESTORE_DATABASE_ID) ||
+        cleanEnvValue(envSource.VITE_FIREBASE_DATABASE_ID) ||
+        '(default)',
+      source: 'env',
+    };
+  }
+
   const bundledProjectId = cleanEnvValue(bundled.projectId);
   if (bundledProjectId) {
     return {
       projectId: bundledProjectId,
       firestoreDatabaseId: cleanEnvValue(bundled.firestoreDatabaseId) || '(default)',
+      source: 'firebase-applet-config.json',
     };
   }
+
   return {
-    projectId:
-      cleanEnvValue(process.env.FIREBASE_PROJECT_ID) ||
-      cleanEnvValue(process.env.VITE_FIREBASE_PROJECT_ID),
+    projectId: '',
     firestoreDatabaseId:
-      cleanEnvValue(process.env.FIRESTORE_DATABASE_ID) ||
-      cleanEnvValue(process.env.VITE_FIREBASE_DATABASE_ID) ||
+      cleanEnvValue(envSource.FIRESTORE_DATABASE_ID) ||
+      cleanEnvValue(envSource.VITE_FIREBASE_DATABASE_ID) ||
       '(default)',
+    source: 'missing',
   };
 }
 
@@ -86,6 +107,7 @@ export const envConfig = {
   appUrl: cleanEnvValue(process.env.APP_URL) || 'http://localhost:3000',
   firebaseProjectId: fbConfig.projectId,
   firestoreDatabaseId: fbConfig.firestoreDatabaseId,
+  firebaseConfigSource: fbConfig.source,
   agnesApiKey: cleanEnvValue(process.env.AGNES_API_KEY),
   agnesApiBaseUrl: cleanEnvValue(process.env.AGNES_API_BASE_URL) || 'https://apihub.agnes-ai.com/v1',
   agnesModel: cleanEnvValue(process.env.AGNES_MODEL) || 'agnes-2.5-flash',
@@ -159,17 +181,17 @@ export function validateStartupConfig(
   const firebaseMissing: string[] = [];
 
   for (const field of firebaseFields) {
-    const fromBundled = cleanEnvValue(bundled[field.bundledKey]);
     const fromEnv =
       cleanEnvValue(envSource[field.envVar]) ||
       (field.envVar === 'VITE_FIREBASE_PROJECT_ID'
         ? cleanEnvValue(envSource.FIREBASE_PROJECT_ID)
         : '');
+    const fromBundled = cleanEnvValue(bundled[field.bundledKey]);
 
-    if (fromBundled) {
-      bundledCount += 1;
-    } else if (fromEnv) {
+    if (fromEnv) {
       envCount += 1;
+    } else if (fromBundled) {
+      bundledCount += 1;
     } else {
       firebaseMissing.push(field.envVar);
     }
@@ -334,6 +356,9 @@ export function getPublicConfigStatus() {
     demoPhoneAuthEnabled: envConfig.demoPhoneAuthEnabled,
     cashConfirmationDelayMinutes: envConfig.cashConfirmationSmsDelayMinutes,
     devMockVerificationEnabled: envConfig.allowDevMockVerification,
+    firebaseProjectId: envConfig.firebaseProjectId || null,
+    firestoreDatabaseId: envConfig.firestoreDatabaseId || '(default)',
+    firebaseConfigSource: envConfig.firebaseConfigSource,
     environment: envConfig.nodeEnv,
   };
 }

@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { auth, googleProvider } from '../services/firebase';
+import { activeFirebaseProjectId, auth, googleProvider } from '../services/firebase';
 import {
   fetchRoleSwitcherStatusApi,
   fetchSystemConfigStatus,
@@ -130,9 +130,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const loadAccountData = useCallback(async (user: User) => {
     setLoadingAccount(true);
     try {
-      const [acct, pii, switcherStatus] = await Promise.all([
-        fetchUserAccount(user.uid),
-        fetchUserPrivatePii(user.uid),
+      let acct: UserAccount | null = null;
+      let pii: UserPrivatePii | null = null;
+
+      try {
+        acct = await fetchUserAccount(user.uid);
+      } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        if (/permission[-_ ]?denied/i.test(rawMsg)) {
+          setAuthError(
+            `Signed in with Firebase (${activeFirebaseProjectId || 'configured project'}), but Firestore denied reading your profile. Deploy firestore.rules to the (default) database in Firebase Console.`,
+          );
+        } else {
+          setAuthError('Unable to reach Firestore to load your user profile. Please retry.');
+        }
+        setAccount(null);
+        setPrivatePii(null);
+        return;
+      }
+
+      const [piiResult, switcherStatus] = await Promise.all([
+        fetchUserPrivatePii(user.uid).catch(() => null),
         fetchRoleSwitcherStatusApi().catch(() => ({
           allowed: false,
           activeRole: null,
@@ -141,6 +159,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           switchedAt: null,
         })),
       ]);
+      pii = piiResult;
+
       setAccount(acct);
       setPrivatePii(pii);
       setServerRoleSwitcherAllowed(Boolean(switcherStatus.allowed));
@@ -210,8 +230,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const credential = await signInWithPopup(auth, googleProvider);
+      if (!credential.user?.uid) {
+        throw new Error('Google Sign-In did not return a valid Firebase user credential.');
+      }
     } catch (err) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
+      if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Domain "${host}" is not authorized in Firebase project "${activeFirebaseProjectId || 'configured project'}". Add it under Firebase Console -> Authentication -> Settings -> Authorized domains.`,
+        );
+        return;
+      }
+      if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          `Google Sign-In is disabled in Firebase project "${activeFirebaseProjectId || 'configured project'}". Enable Google under Firebase Console -> Authentication -> Sign-in method.`,
+        );
+        return;
+      }
+      if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Sign-in popup was blocked by your browser. Allow popups for this site and try again.',
+        );
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
       setAuthError(msg);
     }

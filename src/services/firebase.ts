@@ -1,66 +1,40 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import bundledFirebaseConfig from '../../firebase-applet-config.json';
+import { resolveClientFirebaseConfig } from './firebaseConfig';
 
-function cleanClientEnv(value: string | undefined): string {
-  const trimmed = (value || '').trim();
-  if (!trimmed || /^(MY_|YOUR_|REPLACE_|<.+>|remixed-project-id)/i.test(trimmed)) {
-    return '';
-  }
-  return trimmed;
-}
+const resolved = resolveClientFirebaseConfig(import.meta.env, bundledFirebaseConfig);
 
-const hasProvisionedBundledConfig = Boolean(
-  cleanClientEnv(bundledFirebaseConfig.projectId) &&
-    cleanClientEnv(bundledFirebaseConfig.apiKey) &&
-    cleanClientEnv(bundledFirebaseConfig.appId),
-);
-
-const resolvedFirebaseConfig = hasProvisionedBundledConfig
-  ? {
-      apiKey: cleanClientEnv(bundledFirebaseConfig.apiKey),
-      authDomain: cleanClientEnv(bundledFirebaseConfig.authDomain),
-      projectId: cleanClientEnv(bundledFirebaseConfig.projectId),
-      appId: cleanClientEnv(bundledFirebaseConfig.appId),
-      storageBucket: cleanClientEnv(bundledFirebaseConfig.storageBucket),
-      messagingSenderId: cleanClientEnv(bundledFirebaseConfig.messagingSenderId),
-    }
-  : {
-      apiKey: cleanClientEnv(import.meta.env.VITE_FIREBASE_API_KEY) || '',
-      authDomain: cleanClientEnv(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) || '',
-      projectId: cleanClientEnv(import.meta.env.VITE_FIREBASE_PROJECT_ID) || '',
-      appId: cleanClientEnv(import.meta.env.VITE_FIREBASE_APP_ID) || '',
-      storageBucket: cleanClientEnv(bundledFirebaseConfig.storageBucket) || '',
-      messagingSenderId: cleanClientEnv(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) || '',
-    };
-
-const resolvedFirestoreDatabaseId = hasProvisionedBundledConfig
-  ? cleanClientEnv(bundledFirebaseConfig.firestoreDatabaseId) || '(default)'
-  : cleanClientEnv(import.meta.env.VITE_FIREBASE_DATABASE_ID) || '(default)';
-
-const missingClientFirebaseVars: string[] = [];
-if (!resolvedFirebaseConfig.apiKey) missingClientFirebaseVars.push('VITE_FIREBASE_API_KEY');
-if (!resolvedFirebaseConfig.authDomain) missingClientFirebaseVars.push('VITE_FIREBASE_AUTH_DOMAIN');
-if (!resolvedFirebaseConfig.projectId) missingClientFirebaseVars.push('VITE_FIREBASE_PROJECT_ID');
-if (!resolvedFirebaseConfig.appId) missingClientFirebaseVars.push('VITE_FIREBASE_APP_ID');
-if (!resolvedFirebaseConfig.messagingSenderId) {
-  missingClientFirebaseVars.push('VITE_FIREBASE_MESSAGING_SENDER_ID');
-}
-
-if (missingClientFirebaseVars.length > 0) {
+if (resolved.missingVars.length > 0) {
   console.warn(
-    `[Bhritak Bandhu] Missing Firebase web configuration variables: ${missingClientFirebaseVars.join(', ')}`,
+    `[Bhritak Bandhu] Missing Firebase web configuration variables: ${resolved.missingVars.join(', ')}`,
   );
 }
 
-const app = initializeApp(resolvedFirebaseConfig);
+export const activeFirebaseProjectId = resolved.config.projectId;
+export const activeFirestoreDatabaseId = resolved.firestoreDatabaseId;
+export const firebaseConfigSource = resolved.source;
+
+const app = initializeApp(resolved.config);
 export const db =
-  resolvedFirestoreDatabaseId && resolvedFirestoreDatabaseId !== '(default)'
-    ? getFirestore(app, resolvedFirestoreDatabaseId)
+  resolved.firestoreDatabaseId && resolved.firestoreDatabaseId !== '(default)'
+    ? getFirestore(app, resolved.firestoreDatabaseId)
     : getFirestore(app);
 export const auth = getAuth(app);
+
+// Explicitly persist Firebase Authentication sessions across page refreshes
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Gracefully fall back to Firebase's default persistence if storage is restricted
+});
+
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export enum OperationType {
   CREATE = 'create',

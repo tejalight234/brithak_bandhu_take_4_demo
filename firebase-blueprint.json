@@ -409,6 +409,69 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["authorUid", "authorName", "authorRole", "authorPersona", "category", "rating", "comment", "createdAt"]
+    },
+    "PaymentConcern": {
+      "title": "PaymentConcern",
+      "description": "Linked payer-side two-hour cash payment welfare-check concern/flag record referencing the canonical cash payment transaction without duplicating payment records.",
+      "type": "object",
+      "properties": {
+        "flagId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paymentReference": { "type": "string", "minLength": 4, "maxLength": 120 },
+        "workerId": { "type": "string", "minLength": 1, "maxLength": 160, "pattern": "^[a-zA-Z0-9_:\\-]+$" },
+        "workerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "payerId": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "payerRole": { "type": "string", "enum": ["builder", "contractor"] },
+        "siteId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "siteName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "amountInr": { "type": "number" },
+        "originalPaymentTimestamp": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "welfareCheckEnabled": { "type": "boolean" },
+        "welfareCheckStartedAt": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "welfareCheckDueAt": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "welfareCheckStatus": { "type": "string", "enum": ["PENDING", "NOTIFICATION_READY", "FLAG_RAISED"] },
+        "notificationDisplayedAt": { "type": "string", "maxLength": 40 },
+        "demoSimulated": { "type": "boolean" },
+        "flagRaised": { "type": "boolean" },
+        "flagRaisedAt": { "type": "string", "minLength": 8, "maxLength": 40 },
+        "flagStatus": { "type": "string", "enum": ["PAYMENT_CONCERN_RAISED"] },
+        "flagSource": { "type": "string", "enum": ["TWO_HOUR_WELFARE_CHECK"] },
+        "requiresHumanReview": { "type": "boolean" },
+        "agnesReviewStatus": { "type": "string", "enum": ["PENDING", "COMPLETED", "UNAVAILABLE"] },
+        "agnesSummary": { "type": "string", "maxLength": 1500 },
+        "agnesRecommendation": { "type": "string", "maxLength": 1000 },
+        "agnesCaseId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "flagId",
+        "paymentId",
+        "paymentReference",
+        "workerId",
+        "workerName",
+        "payerId",
+        "payerName",
+        "payerRole",
+        "siteId",
+        "siteName",
+        "amountInr",
+        "originalPaymentTimestamp",
+        "welfareCheckEnabled",
+        "welfareCheckStartedAt",
+        "welfareCheckDueAt",
+        "welfareCheckStatus",
+        "demoSimulated",
+        "flagRaised",
+        "flagRaisedAt",
+        "flagStatus",
+        "flagSource",
+        "requiresHumanReview",
+        "agnesReviewStatus",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -459,6 +522,10 @@
     "/paymentEvents/{eventId}": {
       "schema": { "$ref": "#/entities/PaymentEvent" },
       "description": "Append-only payment audit events."
+    },
+    "/paymentConcerns/{concernId}": {
+      "schema": { "$ref": "#/entities/PaymentConcern" },
+      "description": "Linked payer-side two-hour cash payment welfare-check concerns requiring Agnes AI & human review."
     },
     "/disputes/{disputeId}": {
       "schema": { "$ref": "#/entities/Dispute" },

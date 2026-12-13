@@ -418,6 +418,55 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPaymentConcern(data) {
+      return data.keys().hasAll([
+          'flagId', 'paymentId', 'paymentReference', 'workerId', 'workerName',
+          'payerId', 'payerName', 'payerRole', 'siteId', 'siteName', 'amountInr',
+          'originalPaymentTimestamp', 'welfareCheckEnabled', 'welfareCheckStartedAt',
+          'welfareCheckDueAt', 'welfareCheckStatus', 'demoSimulated', 'flagRaised',
+          'flagRaisedAt', 'flagStatus', 'flagSource', 'requiresHumanReview',
+          'agnesReviewStatus', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'flagId', 'paymentId', 'paymentReference', 'workerId', 'workerName',
+          'payerId', 'payerName', 'payerRole', 'siteId', 'siteName', 'amountInr',
+          'originalPaymentTimestamp', 'welfareCheckEnabled', 'welfareCheckStartedAt',
+          'welfareCheckDueAt', 'welfareCheckStatus', 'notificationDisplayedAt',
+          'demoSimulated', 'flagRaised', 'flagRaisedAt', 'flagStatus', 'flagSource',
+          'requiresHumanReview', 'agnesReviewStatus', 'agnesSummary',
+          'agnesRecommendation', 'agnesCaseId', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.flagId)
+        && isValidId(data.paymentId)
+        && isStringBounded(data.paymentReference, 4, 120)
+        && data.workerId is string && data.workerId.size() >= 1 && data.workerId.size() <= 160 && data.workerId.matches('^[a-zA-Z0-9_:\\-]+$')
+        && isStringBounded(data.workerName, 1, 100)
+        && isValidId(data.payerId)
+        && isStringBounded(data.payerName, 1, 100)
+        && data.payerRole in ['builder', 'contractor']
+        && isStringBounded(data.siteId, 1, 128)
+        && isStringBounded(data.siteName, 1, 140)
+        && data.amountInr is number && data.amountInr >= 1 && data.amountInr <= 500000
+        && isStringBounded(data.originalPaymentTimestamp, 8, 40)
+        && data.welfareCheckEnabled is bool
+        && isStringBounded(data.welfareCheckStartedAt, 8, 40)
+        && isStringBounded(data.welfareCheckDueAt, 8, 40)
+        && data.welfareCheckStatus in ['PENDING', 'NOTIFICATION_READY', 'FLAG_RAISED']
+        && (!('notificationDisplayedAt' in data) || isStringBounded(data.notificationDisplayedAt, 0, 40))
+        && data.demoSimulated is bool
+        && data.flagRaised is bool
+        && isStringBounded(data.flagRaisedAt, 8, 40)
+        && data.flagStatus == 'PAYMENT_CONCERN_RAISED'
+        && data.flagSource == 'TWO_HOUR_WELFARE_CHECK'
+        && data.requiresHumanReview == true
+        && data.agnesReviewStatus in ['PENDING', 'COMPLETED', 'UNAVAILABLE']
+        && (!('agnesSummary' in data) || isStringBounded(data.agnesSummary, 0, 1500))
+        && (!('agnesRecommendation' in data) || isStringBounded(data.agnesRecommendation, 0, 1000))
+        && (!('agnesCaseId' in data) || isOptionalId(data.agnesCaseId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // --- Collection Rules ---
 
     // Admins (strictly read-only for self-check, no client self-promotion)
@@ -1151,6 +1200,57 @@ service cloud.firestore {
         && incoming().authorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    // Linked Cash Payment Welfare-Check Concerns (Payer-scoped, idempotent, human-review required, never deletable)
+    match /paymentConcerns/{concernId} {
+      allow get: if isSignedIn() && isValidId(concernId) && (
+        resource.data.payerId == request.auth.uid ||
+        resource.data.workerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.payerId == request.auth.uid ||
+        resource.data.workerId == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser()
+        && isValidId(concernId)
+        && isValidPaymentConcern(incoming())
+        && incoming().payerId == request.auth.uid
+        && incoming().flagRaised == true
+        && incoming().welfareCheckStatus == 'FLAG_RAISED'
+        && incoming().flagStatus == 'PAYMENT_CONCERN_RAISED'
+        && incoming().flagSource == 'TWO_HOUR_WELFARE_CHECK'
+        && incoming().requiresHumanReview == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(concernId)
+        && isValidPaymentConcern(incoming())
+        && incoming().flagId == existing().flagId
+        && incoming().paymentId == existing().paymentId
+        && incoming().paymentReference == existing().paymentReference
+        && incoming().workerId == existing().workerId
+        && incoming().payerId == existing().payerId
+        && incoming().payerRole == existing().payerRole
+        && incoming().amountInr == existing().amountInr
+        && incoming().originalPaymentTimestamp == existing().originalPaymentTimestamp
+        && incoming().flagRaised == existing().flagRaised
+        && incoming().flagRaisedAt == existing().flagRaisedAt
+        && incoming().flagStatus == existing().flagStatus
+        && incoming().flagSource == existing().flagSource
+        && incoming().requiresHumanReview == true
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().payerId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['agnesReviewStatus', 'agnesSummary', 'agnesRecommendation', 'agnesCaseId', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
     }
   }
 }

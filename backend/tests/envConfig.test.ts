@@ -4,8 +4,10 @@ import path from 'node:path';
 import {
   cleanEnvValue,
   formatStartupConfigLines,
+  resolveFirebaseServerConfig,
   validateStartupConfig,
 } from '../src/config/env.ts';
+import { resolveClientFirebaseConfig } from '../../src/services/firebaseConfig.ts';
 
 async function run() {
   console.log('Running Bhritak Bandhu environment & startup configuration verification suite...\n');
@@ -153,7 +155,55 @@ async function run() {
   assert.equal(envExample.includes('TWILIO_VERIFY_SERVICE_SID='), true);
   console.log('✓ Test 6: .env.example lists only active MVP variables (zero Supabase, FreeLLMAPI, Razorpay, or fake keys)');
 
-  console.log('\nAll 6 environment & startup configuration tests PASSED.');
+  // 7. Explicit VITE_FIREBASE_* env vars take precedence over bundled firebase-applet-config.json
+  const bundledStarter = {
+    projectId: 'splendid-apogee-02w8r',
+    appId: '1:241893301454:web:starter',
+    apiKey: 'starter-api-key',
+    authDomain: 'splendid-apogee-02w8r.firebaseapp.com',
+    storageBucket: 'splendid-apogee-02w8r.firebasestorage.app',
+    messagingSenderId: '241893301454',
+    firestoreDatabaseId: 'ai-studio-named-db',
+  };
+  const customEnv = {
+    VITE_FIREBASE_API_KEY: 'custom-api-key',
+    VITE_FIREBASE_AUTH_DOMAIN: 'brithakbandhu.firebaseapp.com',
+    VITE_FIREBASE_PROJECT_ID: 'brithakbandhu',
+    VITE_FIREBASE_APP_ID: '1:999999999:web:brithak',
+    VITE_FIREBASE_MESSAGING_SENDER_ID: '999999999',
+    VITE_FIREBASE_DATABASE_ID: '(default)',
+  };
+
+  const clientResolved = resolveClientFirebaseConfig(customEnv, bundledStarter);
+  assert.equal(clientResolved.source, 'env');
+  assert.equal(clientResolved.config.projectId, 'brithakbandhu');
+  assert.equal(clientResolved.config.authDomain, 'brithakbandhu.firebaseapp.com');
+  assert.equal(clientResolved.config.storageBucket, 'brithakbandhu.firebasestorage.app');
+  assert.equal(clientResolved.firestoreDatabaseId, '(default)');
+  assert.deepEqual(clientResolved.missingVars, []);
+
+  const serverResolved = resolveFirebaseServerConfig(customEnv, bundledStarter);
+  assert.equal(serverResolved.source, 'env');
+  assert.equal(serverResolved.projectId, 'brithakbandhu');
+  assert.equal(serverResolved.firestoreDatabaseId, '(default)');
+
+  const startupEnvPrecedence = validateStartupConfig(customEnv, bundledStarter);
+  assert.equal(startupEnvPrecedence.firebaseWeb.configured, true);
+  assert.equal(startupEnvPrecedence.firebaseWeb.source, 'env');
+
+  // Falls back cleanly to bundled config only when VITE_FIREBASE_* env vars are absent
+  const clientFallback = resolveClientFirebaseConfig({}, bundledStarter);
+  assert.equal(clientFallback.source, 'firebase-applet-config.json');
+  assert.equal(clientFallback.config.projectId, 'splendid-apogee-02w8r');
+  assert.equal(clientFallback.firestoreDatabaseId, 'ai-studio-named-db');
+
+  const serverFallback = resolveFirebaseServerConfig({}, bundledStarter);
+  assert.equal(serverFallback.source, 'firebase-applet-config.json');
+  assert.equal(serverFallback.projectId, 'splendid-apogee-02w8r');
+  assert.equal(serverFallback.firestoreDatabaseId, 'ai-studio-named-db');
+  console.log('✓ Test 7: Explicit VITE_FIREBASE_* secrets override firebase-applet-config.json cleanly on frontend & backend');
+
+  console.log('\nAll 7 environment & startup configuration tests PASSED.');
 }
 
 run().catch((err) => {
